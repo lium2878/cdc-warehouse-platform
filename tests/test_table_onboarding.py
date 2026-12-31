@@ -41,7 +41,9 @@ class TableOnboardingTest(unittest.TestCase):
             for path in outputs.values():
                 self.assertTrue(path.exists(), path)
             self.assertIn("create external table", outputs["ods_ddl"].read_text(encoding="utf-8"))
-            self.assertIn("row_number()", outputs["merge_sql"].read_text(encoding="utf-8"))
+            self.assertNotIn("merge_sql", outputs)
+            self.assertNotIn("dolphinscheduler_task", outputs)
+            self.assertFalse((root / "warehouse/sql/ods/merge").exists())
 
 
 if __name__ == "__main__":

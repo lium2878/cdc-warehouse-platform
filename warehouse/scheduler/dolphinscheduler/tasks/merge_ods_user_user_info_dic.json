@@ -1,6 +1,0 @@
-{
-  "command": "spark-sql -f warehouse/sql/ods/merge/merge_ods_user_user_info_dic.sql",
-  "description": "Merge binlog to ODS snapshot for user.user_info",
-  "name": "merge_ods_user_user_info_dic",
-  "type": "SPARK_SQL"
-}

@@ -57,8 +57,8 @@ public class TaskController {
         model.addAttribute("mergeStatuses", mergeTaskStatusService.latest());
         SparkTaskConfig task = new SparkTaskConfig();
         task.setTaskName("ods_merge");
-        task.setTaskType("SparkSQL");
-        task.setCommand("spark-sql -f warehouse/sql/ods/merge/merge_ods_basiccomment_avatar_commentbatchsource_dic.sql");
+        task.setTaskType("PySpark");
+        task.setCommand("bash deploy/run_job.sh daily-merge");
         task.setSchedule("0 30 2 * * ?");
         model.addAttribute("task", task);
         return "tasks";

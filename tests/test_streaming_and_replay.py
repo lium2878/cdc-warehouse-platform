@@ -8,6 +8,7 @@ from pathlib import Path
 from monitors.special_value_sql_builder import build_not_null_sql, build_special_value_sql
 from warehouse.replay.replay_plan import ReplayPlan
 from warehouse.replay.replay_runner import run_replay
+from warehouse.replay.replay_sql_builder import build_replay_sql
 from streaming.common.binlog_parser import parse_maxwell_event
 from streaming.common.checkpoint import FileCheckpoint
 
@@ -73,6 +74,13 @@ class StreamingReplayTest(unittest.TestCase):
             write_topic(source)
             plan = ReplayPlan("basiccomment", "avatar_commentbatchsource", "2026-07-06 00:00:00", "2026-07-07 00:00:00", "replay")
             self.assertEqual(run_replay(source, target, plan), 2)
+
+    def test_replay_sql_reads_raw_json(self) -> None:
+        plan = ReplayPlan("basiccomment", "avatar_commentbatchsource", "2026-07-06 00:00:00", "2026-07-07 00:00:00", "replay")
+        sql = build_replay_sql(plan, "ods_binlog_basiccomment_avatar_commentbatchsource_di")
+        self.assertIn("raw_json", sql)
+        self.assertNotIn("content", sql)
+        self.assertIn("database_name", sql)
 
     def test_special_value_sql(self) -> None:
         sql = build_not_null_sql("dwd.table", ["id"], "2026-07-06")

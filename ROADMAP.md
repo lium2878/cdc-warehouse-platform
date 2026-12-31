@@ -1,60 +1,87 @@
-# 企业数仓框架开发路线图
+# Roadmap
 
-目标：复用企业已有的计算、存储和调度平台，让数据团队从接入第一张表到交付可信指标，都有可复用、可验证、可回退的流程。企业已有 Databricks 时，不要求再部署一套 Hadoop 集群。
+This project is a metadata-driven warehouse layer. It complements Databricks and self-hosted Hadoop; it does not replace Lakeflow, Unity Catalog, Jobs, Hive, or DolphinScheduler.
 
-原则：确定性步骤由代码执行。AI 负责提出候选方案、解释差异，不直接修改生产表、指标口径或任务。以下优先级代表实施顺序，不代表已承诺上线日期。
+The Hadoop path keeps this repository's tombstone merge engine. The Databricks path generates native Lakeflow pipelines: AUTO CDC sequenced by version, expectations for quality rules, Unity Catalog tables, and Asset Bundles / Jobs.
 
-## 当前基线
+**中文摘要：** 本仓库定位为元数据驱动层，用来补齐平台能力，而不是再造一套平台。Databricks 路径由元数据生成 Lakeflow 声明式管道（AUTO CDC、期望规则、Unity Catalog、Asset Bundles / Jobs）。Hadoop 路径保留本仓库自己的墓碑合并引擎。当前只承诺两条支持路径；Kudu、Doris、FineBI、即时通讯告警、本地 Python merge 和 Spring Boot 管理台不在支持范围内。
 
-代码基线：`c29cbcd`。本地验收不等同于生产认证。
+## Supported paths
 
-| 范围 | 已实现或验证 | 当前边界 |
-| --- | --- | --- |
-| MySQL CDC | Maxwell、Kafka、Spark Structured Streaming、Parquet、HDFS；已验证一致性快照期间并发写入与重复合并 | 位点模式需启用；表级最大事件时间不能证明所有 Kafka 分区无缺口 |
-| 离线数仓 | 原有 Hive 分层 SQL；SDK 支持 Parquet 和 Delta Lake | 本地开源 Delta 已验证，Databricks 工作区未验证 |
-| 元数据建模 | DIM、DWD、DWS、ADS 配置、质量检查、维表关联、字段血缘、依赖预览 | 仅当前快照关联；未替换生产每日 SQL，依赖图未自动发布 |
-| 实时数仓 | Kudu/Impala 原链路；Doris 订单实验、元数据建表、Routine Load 和管理页面 | 原 Kudu 写入跨批乱序会回退版本；Doris 可选，未切换默认链路 |
-| 管理与部署 | Spring Boot、MySQL、异步任务与审计、Docker Compose、Linux systemd 脚本 | 尚未在干净 Linux 服务器完成部署及恢复演练 |
+| Path | Runtime | Merge | Orchestration |
+| --- | --- | --- | --- |
+| Databricks | Unity Catalog tables | Native AUTO CDC, sequenced by version | Asset Bundles, Jobs, or Lakeflow |
+| Hadoop | Parquet/Hive today; Iceberg in Phase 3 | This repo's PySpark tombstone merge | DolphinScheduler |
 
-## P0：验证存储与数据一致性
+Local Hadoop/Docker is the Phase 1 test bed. Databricks Free Edition is the Phase 2 acceptance workspace.
 
-**下一项：Iceberg 适配。** 继续使用现有 Spark SQL、HDFS 和 Hive Metastore，不引入新的计算平台。
+## Out of scope for the supported product
 
-- [ ] 为 TablePlan 新增 Iceberg 后端。复用订单用例，对比三个后端的主键、版本、退款、删除、迟到事件、重复执行和分组金额。
-- [ ] 验证 Iceberg 提交中断、快照回滚和跨分区更新。失败提交不可见，回滚后行级结果与基线一致。
-- [ ] 补 Kafka 各分区消费进度和低频表检查。模拟分区落后、消息缺失、消费者重启，验证不会误放行或静默丢数。
-- [ ] 修复或限制 Kudu 跨批覆盖风险。对 Doris 补多分区、进程崩溃恢复、建表变更和持续负载测试，比较正确性、延迟、资源与运维成本。
-- [ ] 在干净 Linux 主机验证安装、启动、重启和故障恢复。记录版本、资源、对账结果及回退步骤，再决定默认实时后端。
+These remain in the tree for reference or experiments. They are not supported paths:
 
-**通过条件：** 跨后端对账无未解释差异；故障测试可复现、恢复可验证。通过前保留现有后端和回退路径。
+- Kudu/Impala writer
+- Apache Doris
+- FineBI mapping
+- DingTalk, WeChat, and Feishu alerts
+- Local Python ODS merge (`warehouse/jobs/merge_ods_snapshot.py`)
+- Spring Boot admin
 
-## P1：模型发布与企业接入
+## Phase 0 — Narrow the scope
 
-| 工作项 | 验收条件 |
-| --- | --- |
-| 模型版本和影响分析 | 每次变更可追踪到版本、作者、字段、下游任务和受影响指标 |
-| 试运行、审批和回滚 | 在隔离目标运行，展示新旧结果差异；质量失败阻止发布，审批绑定具体版本，可恢复上一版 |
-| Spring Boot 与 DolphinScheduler | 页面可查看模型和血缘；由依赖图生成工作流，重复发布不重复创建任务，失败可定位和重跑 |
-| Databricks 真实验证 | 在已有工作区使用 Unity Catalog 和 Delta 表跑通订单案例，验证最小权限、任务执行与结果对账 |
-| 多数据源 | 优先实现 CSV、Excel 批量导入，再接 PostgreSQL、SQL Server；分别验证字段映射、重复导入和增量边界 |
-| 建模扩展 | 支持 SCD2 历史维度、增量汇总和按影响范围补数；抽样结果与全量重算一致 |
+This phase is documentation and removal of a broken merge path.
 
-## P2：可信 AI 辅助建模
+- Rewrite this roadmap and the README around the two supported paths.
+- Record the first ADRs: supported platforms, and Hadoop tombstone merge versus Databricks AUTO CDC.
+- Remove the Hive SQL merge that reads a `content` column the lake tables do not have.
+- Stop onboarding from generating DolphinScheduler tasks that call that SQL.
+- Point replay SQL at `raw_json`.
+- Keep the PySpark merge path working.
 
-- [ ] 从授权元数据、业务词典和脱敏样例生成字段说明、关联建议、模型与质量规则草案。未知口径必须标注待确认。
-- [ ] 只接收结构化配置，复用 P1 校验、试运行、对账和审批。保留输入依据、模型版本、人工修改与发布记录。
-- [ ] 建立人工确认的回归集，覆盖错误关联、重复计数、退款和时区边界。记录错误放行率与人工修订率，未通过用例不得自动发布。
+## Phase 1 — Credible core
 
-## P3：机器学习与收益验证
+Use the existing local Hadoop/Docker stack as the test bed.
 
-- [ ] 用历史任务和指标数据建立季节性异常检测、延迟预测及根因候选排序。先旁路运行，与固定阈值比较误报、漏报及提前发现时间。
-- [ ] 选择一个企业业务域试点。比较上线前后的新表接入工时、指标交付周期、故障恢复时间与每次任务成本，按实测收益决定扩展范围。
+- Extract `core/` with no platform imports.
+- Keep a single tombstone merge semantics, including a delete-then-late-older-update resurrection test.
+- Add a minimal crash guard: refuse to merge and alert if `_previous_*` leftovers exist.
+- Kafka first start must not default to `latest`; fail closed.
+- Make the warehouse time zone configurable.
+- Store money as decimal.
+- Run the Spark order acceptance test in CI.
+- Add an SCD2 customer dimension with an explicit fact grain.
+- Fix metric-definition bugs: DWS counting unpaid orders, and DWT `last_order_date`.
+- Compile JSON models to published tables.
 
-## 验收入口
+## Phase 2 — Databricks adapter
 
-- [订单对账、Delta 和维度建模](examples/uk_orders/README.md)
-- [Doris 与 Kudu 对照实验](realtime/doris/README.md)
-- [部署与快照集成测试](README.md#snapshot-integration-test)
-- [历史进度与部署记录](docs/project_progress_zh.md)
+- Generate Lakeflow pipelines from metadata: Auto Loader or Kafka bronze, AUTO CDC silver, expectations.
+- Publish gold tables from JSON models into Unity Catalog.
+- Add a `databricks.yml` Asset Bundle.
+- Do performance work: partitioning or liquid clustering, file sizes, before/after numbers.
+- Deploy through CI/CD.
+- Run the order example on Databricks Free Edition.
 
-每项完成后，在对应 PR 中同步更新本文件，附验收命令、运行环境和剩余限制。
+## Phase 3 — Hadoop adapter
+
+- Move HDFS, Hive, and DolphinScheduler into `backends/hadoop`.
+- Replace the directory swap with Iceberg tables and `MERGE INTO`.
+- Make reruns and backfills idempotent.
+- Schedule both merge and model publish.
+- Run the same order model on both platforms and produce an automated reconciliation report.
+
+Iceberg belongs here, after the core merge semantics and crash guard exist. It is not the next immediate step.
+
+## Phase 4 — Operability
+
+- Model versions, dry-run diffs, and rollback.
+- Table- and date-scoped backfill with downstream recompute.
+- Schema evolution.
+- Optional admin UI that calls the CLI, with authentication.
+- Later, possibly a PostgreSQL source and Doris.
+
+## Acceptance
+
+- [Order example](examples/uk_orders/README.md)
+- [Architecture decisions](docs/adr/)
+- Phase 2 is not done until the order model runs on a Databricks workspace.
+- Phase 3 is not done until Hadoop and Databricks outputs reconcile.

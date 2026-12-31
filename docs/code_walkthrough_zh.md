@@ -414,7 +414,7 @@ PySpark 公共运行时。
 ### `warehouse/generator`
 
 - `render_hive_ddl.py`：根据表元数据生成 Hive DDL。
-- `render_ods_merge_sql.py`：根据元数据渲染 ODS merge SQL。
+- ODS 合并不再生成 Hive SQL。支持路径是 `pyspark_ods_merge.py`。
 
 ### `warehouse/jobs`
 
@@ -427,10 +427,7 @@ PySpark 公共运行时。
 ### `warehouse/scheduler/dolphinscheduler`
 
 - `ds_api_client.py`：DolphinScheduler OpenAPI 客户端，支持 audit 文件输出和 live 调用。
-- `warehouse_daily_process.json`：每日数仓工作流定义。
-- `tasks/merge_ods_basiccomment_avatar_commentbatchsource_dic.json`：评论表 merge 任务定义。
-- `tasks/merge_ods_trade_order_info_dic.json`：订单表 merge 任务定义。
-- `tasks/merge_ods_user_user_info_dic.json`：用户表 merge 任务定义。
+- `warehouse_daily_process.json`：每日数仓工作流定义。合并任务调用 `deploy/run_job.sh daily-merge`。
 
 ### `warehouse/sql`
 
@@ -438,7 +435,7 @@ Hive 数仓 SQL。结构按层级组织：
 
 - `warehouse/sql/ods_binlog/ddl/*.sql`：ods_binlog 外部表 DDL，承接 Maxwell 原始事件。
 - `warehouse/sql/ods/ddl/*.sql`：ODS 快照表 DDL。
-- `warehouse/sql/ods/merge/*.sql`：ODS merge SQL，体现 binlog 合并核心逻辑。
+- ODS merge SQL 已移除。合并逻辑以 PySpark tombstone merge 为准。
 - `warehouse/sql/dim/ddl/*.sql`：维度表 DDL。
 - `warehouse/sql/dim/jobs/*.sql`：维度层加工 SQL。
 - `warehouse/sql/dwd/ddl/*.sql`：明细事实层 DDL。

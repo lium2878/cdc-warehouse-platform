@@ -49,6 +49,7 @@ class OnboardingServiceTest {
         verify(registrationService).register(table.capture(), task.capture());
         assertEquals("ods_basiccomment_avatar_commentbatchsource_dic", table.getValue().getOdsTable());
         assertEquals("merge_ods_basiccomment_avatar_commentbatchsource_dic", task.getValue().getTaskName());
+        assertEquals("bash deploy/run_job.sh daily-merge", task.getValue().getCommand());
     }
 
     private OnboardRequest request() {
