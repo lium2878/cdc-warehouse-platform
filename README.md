@@ -51,7 +51,7 @@ The [daily sales model](metadata/models/uk_orders.json) and [cohort model](metad
 
 ## Support Scope
 
-The supported core is metadata, Spark CDC merge, declarative models, quality checks, lineage and order reconciliation. Spring Boot and Doris are experimental. Kudu/Impala, FineBI and DingTalk are legacy integrations outside core support. Iceberg and AI modeling are deferred. See the [three-phase roadmap](ROADMAP.md).
+The supported core is metadata, Spark CDC merge, declarative models, quality checks, lineage and order reconciliation. Spring Boot remains experimental. Doris is experimental until phase 3, then the supported Hadoop realtime serving layer. Kudu/Impala is deprecated and will be removed; its stale-write bug will not be fixed. Iceberg is the phase 3 Hadoop table format. On Databricks, phase 2 uses Lakeflow AUTO CDC, Unity Catalog, and Asset Bundles or Jobs; realtime uses Lakeflow streaming tables plus Databricks SQL and materialized views, with no extra engine. ClickHouse is not planned. FineBI and DingTalk stay outside core support. AI modeling remains deferred. See the [three-phase roadmap](ROADMAP.md) and [ADRs](docs/adr/).
 
 ## Architecture
 
@@ -76,8 +76,8 @@ flowchart LR
 | CDC and snapshots | Maxwell, Kafka, Spark Structured Streaming, Parquet on HDFS or local disk | MySQL 8.0 InnoDB snapshot positioning is opt-in |
 | Batch warehouse | Existing DIM, DWD, DWS, DWT and ADS SQL jobs | The model SDK does not replace the daily SQL pipeline |
 | Model SDK | Dimension joins, DWD checks, DWS and ADS aggregation, field lineage | Current-snapshot joins; generated dependencies are not automatically deployed |
-| Delta Lake | Catalog-backed merge with a caller-owned Spark session | Tested on local open-source Delta, not a Databricks workspace |
-| Realtime | Kudu/Impala and optional Apache Doris | The current Kudu writer can apply stale events across batches; see [comparison results](realtime/doris/README.md) |
+| Delta Lake | Catalog-backed merge with a caller-owned Spark session | Tested on local open-source Delta, not a Databricks workspace. Phase 2 Databricks CDC uses Lakeflow AUTO CDC, not this helper as the product path |
+| Realtime | Kudu/Impala today; Doris lab | Kudu/Impala is deprecated and will be removed. Doris is experimental until phase 3, then the Hadoop realtime serving layer. Databricks realtime uses Lakeflow and Databricks SQL. See [ADR 0003](docs/adr/0003-realtime-serving.md) |
 | Operations | Spring Boot, FreeMarker, MySQL, DolphinScheduler workflows and Linux systemd scripts | Clean-server production validation is pending |
 
 
@@ -106,7 +106,7 @@ Use `live()` for reporting. The state table retains deleted records to reject st
 2. Combine changes with the corresponding snapshot rows and deletion markers. Rank by primary key, then descending version and operation priority: delete > update > insert.
 3. Publish the latest live rows. Retain deletion versions so late events cannot resurrect deleted records.
 
-The Parquet path assumes stable keys and business dates, full-row events and a single writer. Directory swaps do not provide cross-partition transactions. Back up snapshots, hidden markers and checkpoints before changing partition conventions.
+The Parquet path assumes stable keys and business dates, full-row events and a single writer. Directory swaps do not provide cross-partition transactions. Interrupted swaps are recovered by `warehouse/storage/partition_publish.py`; that recovery stays the interim safeguard until phase 3 replaces the swap with Iceberg `MERGE INTO`. Back up snapshots, hidden markers and checkpoints before changing partition conventions.
 
 The daily PySpark gate requires committed incremental progress beyond the business day. A bootstrap alone cannot advance it. Low-activity tables may wait, and a table timestamp does not prove all Kafka partitions have caught up. Read the [cutover notes](examples/uk_orders/README.md#上线前注意) and [snapshot position guide](examples/uk_orders/README.md#mysql-位点模式) before enabling `--with-position`.
 
@@ -260,5 +260,5 @@ python3 scripts/validate_deployment_config.py
 Spark and Delta acceptance suites are opt-in locally. CI runs Spark order acceptance on Python 3.11. The default unit tests do not start Docker or validate a production cluster.
 
 - [Docker runbook](docs/docker_runbook.md) · [Deployment profiles](docs/deployment_profiles.md) · [Spring Boot and MySQL](docs/springboot_mysql.md)
-- [Architecture](docs/architecture.md) · [Binlog merge](docs/binlog_merge.md) · [Warehouse layers](docs/warehouse_layers.md)
+- [Architecture](docs/architecture.md) · [Binlog merge](docs/binlog_merge.md) · [Warehouse layers](docs/warehouse_layers.md) · [ADRs](docs/adr/)
 - [Metric definitions](docs/metrics.md) · [FineBI mapping](docs/finebi_mapping.md) · [代码导读](docs/code_walkthrough_zh.md)
