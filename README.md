@@ -1,44 +1,111 @@
 # CDC Warehouse Platform
 
-[Roadmap / 开发路线图](ROADMAP.md) · [项目进度](docs/project_progress_zh.md)
+A metadata-driven warehouse framework for teams building on existing Spark infrastructure. It turns MySQL change events into current-state tables, checks data quality, and builds business metrics from JSON models.
 
-Binlog-driven warehouse platform based on:
+[Quick start](#quick-start) · [Architecture](#architecture) · [Deployment guide](docs/deployment_guide.md) · [中文部署指南](docs/deployment_guide_zh.md) · [Roadmap / 开发路线图](ROADMAP.md)
 
-```text
-MySQL -> Maxwell -> Kafka -> ods_binlog -> ODS snapshot -> DIM/DWD/DWS/DWT/ADS
-                         -> Kudu/Impala realtime path
+**中文简介：** 项目提供 MySQL 全量与增量接入、ODS 快照合并、维度关联、指标建模、质量检查和任务管理。可在本机独立运行订单样例，也可复用企业已有的 Spark 环境。[订单与血缘示例](examples/uk_orders/README.md) · [项目进度](docs/project_progress_zh.md)
+
+## Quick Start
+
+Choose the smallest setup that answers your question. Run commands from the repository root.
+
+| Goal | Requirements | Start here |
+| --- | --- | --- |
+| Inspect models and field dependencies | Python only | [Preview a model](#preview-a-model) |
+| Calculate and reconcile sales | Python, Java and PySpark | [Run the order example](#run-the-order-example) |
+| Test concurrent writes during a snapshot | Docker Compose v2, Hadoop distribution and Python dependencies | [Snapshot integration test](#snapshot-integration-test) |
+| Run the admin console and warehouse services | Docker Compose v2, Hadoop and Hive | [Local Docker stack](#local-docker-stack) |
+| Use an existing Spark session | Classic PySpark, Delta support for catalog tables | [Python SDK](#python-sdk) |
+
+### Preview a Model
+
+No running services or third-party Python packages are required for this preview.
+
+```bash
+python3 -m warehouse.sdk metadata/tables/trade.order_info.json \
+  --model metadata/models/uk_order_cohorts.json
 ```
 
-For a local Spark run without external services, see the [UK order acceptance example](examples/uk_orders/README.md).
-New Spark CDC partitions use Maxwell event time; ODS snapshots retain the configured business date.
-Review the cutover notes in the example before deploying over existing partitions.
+Inspect `lineage.dependencies` for upstream tasks and `lineage.fields` for column origins, join keys, filters and aggregations. For example, daily paid sales trace back to order amounts filtered by payment status. The preview validates references; it does not execute Spark or publish a schedule.
 
-Preview a validated table plan without starting Spark:
-`python3 -m warehouse.sdk metadata/tables/trade.order_info.json`.
-For an existing classic Spark session, see [TablePlan and operational limits](examples/uk_orders/README.md#python-sdk).
-Use the [declarative order model](examples/uk_orders/README.md#配置化建模) to validate DWD quality rules and define DWS/ADS metrics on a Spark DataFrame.
-See [dimension joins and lineage](examples/uk_orders/README.md#维表关联与血缘) for a multi-table example and a dependency preview.
-The SDK also supports [Delta catalog tables](examples/uk_orders/README.md#delta-lake)
-using a supplied Spark session. This path does not require HDFS or change the default daily job.
-The daily PySpark job requires committed incremental Parquet progress beyond the business day.
-Bootstrap alone cannot satisfy the gate. For MySQL 8.0 InnoDB, see the optional [snapshot position mode](examples/uk_orders/README.md#mysql-位点模式) before enabling `--with-position`.
+### Run the Order Example
 
-This repo supports two deployment modes:
+Use Python 3.8–3.11 and a JDK compatible with Spark 3.5. The setup script creates a virtual environment and installs [the project dependencies](requirements.txt).
 
-- Local debug: Docker Compose starts MySQL, Maxwell, Kafka, HDFS, Hive, DolphinScheduler, SparkStreaming, and SpringBoot Admin.
-- Server production: deploy SpringBoot and long-running jobs directly to Linux servers with systemd, while connecting to real MySQL/Kafka/HDFS/Hive/DolphinScheduler.
+```bash
+./scripts/setup_python.sh
+source .venv/bin/activate
+python -m warehouse.order_demo examples/uk_orders/project.json \
+  --output "data/acceptance/orders-$(date +%s)"
+```
 
-Runtime interfaces:
+The [synthetic UK orders](examples/uk_orders/events.jsonl) include a refund, a deletion and late updates. Each run needs a new output directory. Open its `validation.json` and check `"passed": true`. A mismatch exits with an error.
 
-- HDFS: Docker or production HDFS, default local endpoint `hdfs://localhost:8020/warehouse`
-- Kafka: Docker or production Kafka
-- Hive/Spark SQL: generated SQL, Docker Hive/PySpark E2E, server Spark submit scripts
-- Kudu/Impala: Docker single-node realtime cluster, Impala views, Kudu upsert smoke
-- Platform: SpringBoot + Freemarker admin console
-- Scheduler: DolphinScheduler workflow definitions
-- Debug fallbacks: local JSONL input plus Parquet lake data under `data/lake`
+| Order date | Paid orders | Paid sales | Customer signup month |
+| --- | ---: | ---: | --- |
+| 2026-07-01 | 1 | £40.00 | 2026-02 |
+| 2026-07-02 | 1 | £50.00 | 2026-03 |
 
-For a standalone Kafka to Doris test and an optional comparison with the current Kudu writer, see the [Doris lab](realtime/doris/README.md).
+The [daily sales model](metadata/models/uk_orders.json) and [cohort model](metadata/models/uk_order_cohorts.json) use the same order snapshot. The cohort model rejects duplicate user keys before joining, so a duplicated dimension row cannot inflate revenue. See the [example guide](examples/uk_orders/README.md) for output paths, time zones and test commands.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    MySQL --> Maxwell --> Kafka
+    MySQL -->|Snapshot| Bootstrap
+    Bootstrap --> Raw
+    Kafka --> Streaming[Spark Structured Streaming]
+    Streaming --> Raw[Parquet event partitions]
+    Raw --> Merge[PySpark merge] --> ODS[ODS snapshot]
+    ODS --> Layers[Hive / Spark SQL layers] --> ADS[ADS]
+    ODS --> Models[JSON models]
+    Events[Catalog event table] --> Delta[Delta merge] --> Models
+    Models --> Metrics[Validated metrics]
+    Streaming --> Kudu --> Impala
+    Kafka -->|Optional Routine Load| Doris
+```
+
+| Component | What runs today | Boundary |
+| --- | --- | --- |
+| CDC and snapshots | Maxwell, Kafka, Spark Structured Streaming, Parquet on HDFS or local disk | MySQL 8.0 InnoDB snapshot positioning is opt-in |
+| Batch warehouse | Existing DIM, DWD, DWS, DWT and ADS SQL jobs | The model SDK does not replace the daily SQL pipeline |
+| Model SDK | Dimension joins, DWD checks, DWS and ADS aggregation, field lineage | Current-snapshot joins; generated dependencies are not automatically deployed |
+| Delta Lake | Catalog-backed merge with a caller-owned Spark session | Tested on local open-source Delta, not a Databricks workspace |
+| Realtime | Kudu/Impala and optional Apache Doris | The current Kudu writer can apply stale events across batches; see [comparison results](realtime/doris/README.md) |
+| Operations | Spring Boot, FreeMarker, MySQL, DolphinScheduler workflows and Linux systemd scripts | Clean-server production validation is pending |
+
+Iceberg, additional source connectors and AI-assisted modeling are [planned work](ROADMAP.md), not runtime prerequisites.
+
+## Python SDK
+
+With an existing Delta-enabled Spark session, supply a catalog event table containing `db`, `table`, `dt` and `raw_json`. Use a **dedicated state table** per source. This example writes to the catalog; replace the example identifiers and dates before running.
+
+```python
+from warehouse.model import build_layers
+from warehouse.sdk import TablePlan
+from warehouse.storage.spark_backends import DeltaTables
+
+plan = TablePlan.load("metadata/tables/trade.order_info.json")
+backend = DeltaTables(spark, source="main.bronze.cdc_events", state="main.silver.order_state")
+plan.run(backend, ["2026-07-01", "2026-07-02", "2026-07-03"])
+
+layers = build_layers(backend.live(), "metadata/models/uk_orders.json")
+layers["ads"].orderBy("dt").show()
+```
+
+Use `live()` for reporting. The state table retains deleted records to reject stale updates. The caller supplies complete inputs, manages the session and publishes the resulting DataFrames. See [Delta setup and limitations](examples/uk_orders/README.md#delta-lake).
+
+## Core Merge Rule
+
+1. Read the requested **event day** from `ods_binlog`. Identify affected **business dates** using the configured partition column.
+2. Combine changes with the corresponding snapshot rows and deletion markers. Rank by primary key, then descending version and operation priority: delete > update > insert.
+3. Publish the latest live rows. Retain deletion versions so late events cannot resurrect deleted records.
+
+The Parquet path assumes stable keys and business dates, full-row events and a single writer. Directory swaps do not provide cross-partition transactions. Back up snapshots, hidden markers and checkpoints before changing partition conventions.
+
+The daily PySpark gate requires committed incremental progress beyond the business day. A bootstrap alone cannot advance it. Low-activity tables may wait, and a table timestamp does not prove all Kafka partitions have caught up. Read the [cutover notes](examples/uk_orders/README.md#上线前注意) and [snapshot position guide](examples/uk_orders/README.md#mysql-位点模式) before enabling `--with-position`.
 
 ## Snapshot Integration Test
 
@@ -58,72 +125,44 @@ A pre-snapshot delete at a higher version must not hide the new order. Expect tw
 without the daily delay gate, Hive registration or scheduling. The script removes its own
 containers and volumes on exit.
 
-## Local Quick Start
+## Local Docker Stack
 
-Python helper scripts expect Python 3.8-3.11. Use `scripts/setup_python.sh` to create `.venv` instead of relying on the system `python3`.
+Set up Python as above. Use a trusted development machine: the dev profile allows unauthenticated actions. Keep local credentials out of Git.
 
 ```bash
-cd cdc-warehouse-platform
-cp .env.example .env
-./scripts/setup_python.sh
+cp -n .env.example .env
+./scripts/download_hadoop_hive.sh
 ./scripts/check_dependencies.sh --mode local
 ./scripts/dev_up.sh
 ./scripts/dev_check.sh
 ```
 
-Outputs:
+Open [Spring Boot Admin](http://localhost:8080/). The standard stack uses [HDFS](http://localhost:9870/) and HiveServer2 at `jdbc:hive2://localhost:10000/default`. Realtime clusters are separate.
 
-```text
-hdfs://localhost:8020/warehouse/ods_binlog/db=basiccomment/table=avatar_commentbatchsource/dt=<biz_dt>/
-hdfs://localhost:8020/warehouse/ods/db=basiccomment/table=avatar_commentbatchsource/dt=<biz_dt>/
-warehouse/sql/ods/merge/merge_ods_basiccomment_avatar_commentbatchsource_dic.sql
-```
-
-Run tests:
-
-```bash
-./scripts/test.sh
-```
-
-Production preflight:
+| Admin route | Operations |
+| --- | --- |
+| `/onboarding`, `/replay` | Register source tables, initialize and replay snapshots |
+| `/tasks`, `/table-ops` | Inspect executions, backfill partitions and reconcile tables |
+| `/monitors`, `/rules` | Check freshness, schema changes, special values and sensitive fields |
+| `/logs` | Inspect service logs, Kafka and container status |
+| `/realtime`, `/realtime/doris` | Inspect Kudu/Impala or preview, publish and monitor configured Doris loads |
 
 ```bash
-cp deploy/prod/jobs.env.example deploy/prod/jobs.env
-cp deploy/prod/admin.env.example deploy/prod/admin.env
-./scripts/prod_preflight.sh deploy/prod/jobs.env
-```
-
-One-command end-to-end verification after deployment:
-
-```bash
-# local Docker full chain
+# Writes test data and checks the local warehouse chain.
 ./scripts/verify_end_to_end.sh
 
-# server deployment, using deploy/server/control.sh
-./scripts/verify_end_to_end.sh --mode server --biz-dt 2026-07-07
+# Stop the standard stack when finished.
+./scripts/dev_down.sh
 ```
 
-The local verification checks:
+### Optional Realtime Services
 
-```text
-MySQL insert -> Maxwell -> Kafka -> SparkStreaming -> HDFS ods_binlog
--> PySpark ODS merge -> Hive ODS -> DIM/DWD/DWS/DWT/ADS -> SpringBoot API
-```
+- [Doris lab and admin integration](realtime/doris/README.md): isolated Kafka, Routine Load, replay checks and DBeaver connection details. Set `DORIS_TABLES` and `DORIS_TOPIC` to enable configured sources in the admin console.
+- [Kudu and Impala](docs/realtime_kudu_impala.md): local cluster, bootstrap and query instructions. Verify cross-batch behavior before using this writer for mutable records.
 
-The same verification can be triggered from the Admin dashboard with the `本地 E2E 验收` or `服务器 E2E 验收` buttons. Logs are shown on the Logs page under `E2E 验收` and `E2E 诊断`.
+## Operations
 
-CI checks on GitHub Actions:
-
-```text
-Python unit tests
-Python syntax/import checks
-SpringBoot Maven compile
-Shell syntax checks
-Docker Compose config checks
-Deployment guide Markdown fence checks
-```
-
-PySpark jobs:
+The following examples use sample dates. Choose dates with available input partitions.
 
 ```bash
 # local/production use the same job entrypoints; only env values differ
@@ -137,35 +176,10 @@ bash deploy/run_job.sh monitors 2026-07-06
 bash deploy/run_job.sh --env-file deploy/prod/jobs.env daily-merge 2026-07-06
 ```
 
-Realtime Kudu/Impala:
+<details>
+<summary>Onboarding, scheduling, monitoring and table maintenance</summary>
 
-```bash
-# print realtime DDL only
-python3 scripts/run_realtime_kudu_smoke.py --dry-run
-
-# local real Kudu/Impala
-bash scripts/run_local_kudu_impala_smoke.sh
-
-# consume real Docker Kafka once, then upsert Kudu through Impala
-python3 scripts/spark_streaming_kafka_to_kudu_once.py --bootstrap-objects
-
-# production Structured Streaming with Spark checkpointed Kafka offsets
-bash deploy/run_job.sh realtime-streaming
-
-# real production Impala/Kudu, after setting IMPALA_* and KUDU_MASTERS
-python3 -m realtime.impala.bootstrap
-python3 scripts/run_realtime_kudu_smoke.py
-```
-
-See `docs/realtime_kudu_impala.md`.
-
-Code walkthrough for interviews:
-
-```text
-docs/code_walkthrough_zh.md
-```
-
-Onboard MySQL table to Hive:
+Generate onboarding artifacts (add `--bootstrap --merge-bootstrap` for first-time snapshot initialization):
 
 ```bash
 python3 scripts/onboard_table.py metadata/dba/basiccomment.avatar_commentbatchsource.json id ver ctime
@@ -201,20 +215,6 @@ COOKIE_SECURE=true
 ALERT_CHANNELS=file,email,dingtalk
 ```
 
-Control-plane skeleton:
-
-```text
-platform/springboot-admin
-  /                 dashboard
-  /realtime         Kudu/Impala status, realtime tables, realtime views
-  /logs             runtime logs and Kafka/container status
-  /tasks            Spark task config
-  /table-ops        table backfill, lineage check, consistency check, onboarding verification
-  /onboarding       MySQL-to-Hive onboarding
-  /replay           Maxwell bootstrap/replay
-  /monitors         delay/field/special/table/plaintext monitors, Send Test Alert
-```
-
 Table-level operations are also available from CLI:
 
 ```bash
@@ -225,120 +225,31 @@ scripts/table_ops.sh backfill basiccomment avatar_commentbatchsource 2026-07-06 
 scripts/table_ops.sh onboarding-verify basiccomment avatar_commentbatchsource 2026-07-07 ods_basiccomment_avatar_commentbatchsource_dic
 ```
 
-SpringBoot platform with MySQL:
-
-```text
-platform/springboot-admin/src/main/resources/schema.sql
-platform/springboot-admin/src/main/resources/data.sql
-platform/springboot-admin/src/main/resources/application.yml
-docs/springboot_mysql.md
-```
-
-SpringBoot form actions:
-
-```text
-POST /onboarding   execute MySQL-to-Hive onboarding and persist table/task metadata
-POST /tasks        save Spark task config
-POST /replay       create replay command and persist replay record
-```
-
-Docker local stack:
-
-```bash
-./scripts/local_smoke.sh
-
-# or step by step
-./scripts/docker_up.sh
-./scripts/init_hdfs_hive.sh
-./scripts/check_local_stack.sh
-./scripts/docker_seed_change.sh
-./scripts/kafka_to_jsonl.sh
-./scripts/docker_down.sh
-```
-
-Full Docker HDFS/Hive E2E:
-
-```bash
-./scripts/download_hadoop_hive.sh
-./scripts/dev_up.sh
-./scripts/dev_check.sh
-./scripts/verify_end_to_end.sh
-./scripts/run_e2e_hdfs_pipeline.sh
-```
-
-This verifies:
-
-```text
-MySQL insert -> Maxwell -> Kafka -> SparkStreaming -> HDFS ods_binlog
--> PySpark ODS merge -> Hive ODS -> DIM/DWD/DWS/DWT/ADS
-```
-
-Deployment docs:
-
-```text
-docs/deployment_guide.md
-docs/deployment_guide_zh.md
-docs/docker_runbook.md
-docs/deployment_profiles.md
-docs/realtime_kudu_impala.md
-deploy/server/README.md
-```
+</details>
 
 ## Server Deployment
 
-Install to a Linux server without Kubernetes:
+Linux services run under systemd without Kubernetes. Supply existing MySQL, Kafka, HDFS and Hive endpoints. Start with a dry run, then follow the [server installation guide](deploy/server/README.md) and [production checklist](docs/production_checklist.md).
 
 ```bash
-sudo deploy/server/install.sh
-sudo vim /etc/cdc-warehouse/admin.env
-sudo vim /etc/cdc-warehouse/jobs.env
+deploy/server/install.sh --dry-run
+
+# After installation and configuration on the target server:
 sudo /opt/cdc-warehouse-platform/deploy/server/control.sh preflight
 sudo /opt/cdc-warehouse-platform/deploy/server/control.sh start
 sudo /opt/cdc-warehouse-platform/deploy/server/control.sh health
 ```
 
-Service operations:
+## Tests and Documentation
 
 ```bash
-sudo /opt/cdc-warehouse-platform/deploy/server/control.sh status
-sudo /opt/cdc-warehouse-platform/deploy/server/control.sh logs cdc-spark-streaming.service
-sudo /opt/cdc-warehouse-platform/deploy/server/control.sh smoke --biz-dt 2026-07-07
-sudo /opt/cdc-warehouse-platform/deploy/server/control.sh merge
-sudo /opt/cdc-warehouse-platform/deploy/server/control.sh monitors
-systemctl list-timers | grep cdc-daily-merge
+./scripts/test.sh
+mvn -f platform/springboot-admin/pom.xml test
+python3 scripts/validate_deployment_config.py
 ```
 
-## Core Merge Rule
+Spark and Delta acceptance suites are opt-in. The default unit tests do not start Docker or validate a production cluster.
 
-```text
-new binlog
-union all old ODS partitions touched by binlog
-row_number over(partition by primary key order by ver desc, binlog_type desc)
-keep rn = 1
-drop binlog_type = delete
-```
-
-`binlog_type` order:
-
-```text
-insert/bootstrap-insert = 1
-update                  = 2
-delete                  = 3
-```
-
-Delete wins when same primary key and same version exist.
-
-## Project Capabilities
-
-- Incremental ingest: Maxwell reads MySQL binlog, writes Kafka, SparkStreaming sinks daily partitions to HDFS.
-- History ingest: Maxwell bootstrap creates full events for first MySQL-Hive mirror or replay.
-- ODS merge: SparkSQL parses T-1 binlog, merges touched ODS partitions, filters delete, writes snapshot.
-- Warehouse modeling: ODS -> DIM/DWD/DWS/DWT/ADS. DWD handles modeling, cleaning, degenerate dimensions.
-- Scheduling: DolphinScheduler runs layer jobs and merge dependencies.
-- Delay gate: SparkStreaming writes table sync progress. Merge starts only when delay threshold passes.
-- Field monitor: compares platform metadata with DBA metadata and emits ODS alter SQL.
-- Special value monitor: checks increasing fields and not-null fields by SQL.
-- Table update monitor: checks max update time to catch business table switch or migration.
-- Plaintext guard: detects sensitive values during binlog ingestion, hashes or defaults them, then notifies DBA.
-- Management platform: SpringBoot + Freemarker pages for metadata, MySQL-to-Hive onboarding, Spark job config.
-- Realtime warehouse: SparkStreaming parses Kafka binlog by schema, upserts Kudu, queries with Impala.
+- [Docker runbook](docs/docker_runbook.md) · [Deployment profiles](docs/deployment_profiles.md) · [Spring Boot and MySQL](docs/springboot_mysql.md)
+- [Architecture](docs/architecture.md) · [Binlog merge](docs/binlog_merge.md) · [Warehouse layers](docs/warehouse_layers.md)
+- [Metric definitions](docs/metrics.md) · [FineBI mapping](docs/finebi_mapping.md) · [代码导读](docs/code_walkthrough_zh.md)
