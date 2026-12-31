@@ -19,6 +19,17 @@ import org.junit.jupiter.api.Test;
 
 class TaskExecutionServiceTest {
     @Test
+    void blocksDorisRerunOutsidePublicationFlow() {
+        TaskExecutionRepository repository = mock(TaskExecutionRepository.class);
+        TaskExecution job = new TaskExecution();
+        job.setTaskName("doris_trade__order_info");
+        job.setTaskType("REALTIME");
+        when(repository.findById(1L)).thenReturn(Optional.of(job));
+        TaskExecutionService service = new TaskExecutionService(repository, mock(CommandExecutorService.class), Runnable::run);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> service.rerun(1L, "alice"));
+    }
+
+    @Test
     void marksTaskFailedWhenSuccessPostProcessingFails() {
         TaskExecutionRepository repository = mock(TaskExecutionRepository.class);
         CommandExecutorService commandExecutor = mock(CommandExecutorService.class);

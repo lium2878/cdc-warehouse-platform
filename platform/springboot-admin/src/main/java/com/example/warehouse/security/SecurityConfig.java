@@ -51,7 +51,7 @@ public class SecurityConfig {
                     .hasAnyRole("ADMIN", "OPERATOR")
                 .antMatchers("/api/tasks/**", "/api/table-ops/**", "/api/realtime/kafka-to-kudu")
                     .hasAnyRole("ADMIN", "OPERATOR")
-                .antMatchers("/api/actions/ds-publish", "/rules/**")
+                .antMatchers("/api/actions/ds-publish", "/api/actions/doris-apply", "/rules/**")
                     .hasRole("ADMIN")
                 .antMatchers("/api/actions/**")
                     .hasAnyRole("ADMIN", "OPERATOR")

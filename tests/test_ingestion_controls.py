@@ -26,6 +26,18 @@ class IngestionControlTest(unittest.TestCase):
             allowed, reason = can_merge(Path(tmp), "db", "tbl", 60)
             self.assertTrue(allowed, reason)
 
+    def test_only_committed_progress_can_open_production_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "db.tbl.json"
+            path.write_text('{"latest_event_ts": 201}')
+            self.assertFalse(can_merge(tmp, "db", "tbl", 30, 202, require_committed=True)[0])
+            write_progress(tmp, "db", "tbl", 200, "1970-01-01")
+            self.assertFalse(can_merge(tmp, "db", "tbl", 30, 202, after_day="1970-01-01")[0])
+            self.assertTrue(can_merge(tmp, "db", "tbl", 30, 202, after_day="1969-12-31")[0])
+            write_progress(tmp, "db", "tbl", 100, "1970-01-01")
+            self.assertTrue(can_merge(tmp, "db", "tbl", 30, 202, require_committed=True)[0])
+            self.assertEqual(json.loads(path.read_text())["latest_event_ts"], 200)
+
     def test_field_alter_sql(self) -> None:
         sql = build_add_columns_sql("ods", "ods_order_dic", [{"name": "source_channel", "type": "string"}])
         self.assertEqual(sql, ["alter table ods.ods_order_dic add columns (source_channel string);"])

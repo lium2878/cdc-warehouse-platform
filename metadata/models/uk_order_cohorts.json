@@ -1,0 +1,31 @@
+{
+  "dimensions": {
+    "users": {
+      "source": "user.user_info",
+      "key": "id",
+      "fact_key": "user_id",
+      "select": {"signup_month": "register_time"},
+      "transform": {"signup_month": "month"}
+    }
+  },
+  "dwd": {
+    "transform": {"order_status": "upper_trim", "pay_amount": "decimal_18_2"},
+    "not_null": ["id", "dt", "signup_month", "order_status", "pay_amount"],
+    "non_negative": ["pay_amount"],
+    "unique": ["id"]
+  },
+  "dws": {
+    "where": {"order_status": "PAID"},
+    "group_by": ["dt", "signup_month", "user_id"],
+    "metrics": {
+      "user_paid_gbp": {"op": "sum", "column": "pay_amount"}
+    }
+  },
+  "ads": {
+    "group_by": ["dt", "signup_month"],
+    "metrics": {
+      "paid_gbp": {"op": "sum", "column": "user_paid_gbp"},
+      "paying_users": {"op": "count_distinct", "column": "user_id"}
+    }
+  }
+}

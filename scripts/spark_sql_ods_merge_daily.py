@@ -67,20 +67,20 @@ def run_one_merge(
         metadata["source_database"],
         metadata["source_table"],
         max_delay_seconds,
+        require_committed=engine != "local",
+        after_day=process_dt if engine != "local" else None,
     )
     if not allowed:
         raise RuntimeError(f"delay gate blocked {metadata['source_database']}.{metadata['source_table']}: {reason}")
     if engine in ("auto", "pyspark"):
-        try:
-            from warehouse.spark_runtime.session import has_pyspark
-            if has_pyspark():
-                from warehouse.jobs.pyspark_ods_merge import run_pyspark_merge
-                return f"pyspark:{run_pyspark_merge(str(metadata_path), str(lake_root), process_dt, audit_root=audit_root, backup_root=backup_root)}"
-            if engine == "pyspark":
-                raise RuntimeError("pyspark not available")
-        except Exception:
-            if engine == "pyspark":
-                raise
+        from warehouse.spark_runtime.session import has_pyspark
+        if has_pyspark():
+            from warehouse.jobs.pyspark_ods_merge import run_pyspark_merge
+            return f"pyspark:{run_pyspark_merge(str(metadata_path), str(lake_root), process_dt, audit_root=audit_root, backup_root=backup_root)}"
+        if engine == "pyspark":
+            raise RuntimeError("pyspark not available")
+    if is_hdfs_root(lake_root):
+        raise ValueError("local merge cannot process HDFS")
 
     written = run_merge(metadata_path, Path(lake_root), process_dt, Path(progress_root), max_delay_seconds)
     return "local:" + ",".join(str(path) for path in written)
@@ -114,7 +114,7 @@ def main() -> None:
     parser.add_argument("--biz-dt", default=default_biz_dt())
     parser.add_argument("--engine", choices=["auto", "pyspark", "local"], default="pyspark")
     parser.add_argument("--progress-root", default="data/progress")
-    parser.add_argument("--max-delay-seconds", type=int, default=9999999999)
+    parser.add_argument("--max-delay-seconds", type=int, default=1800)
     parser.add_argument("--audit-root", default="data/ops/merge_audit")
     parser.add_argument("--backup-root", default=None)
     args = parser.parse_args()

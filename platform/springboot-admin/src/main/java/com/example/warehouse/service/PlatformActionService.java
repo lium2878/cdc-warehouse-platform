@@ -13,8 +13,11 @@ public class PlatformActionService {
     private final CommandExecutorService commandExecutorService;
     private final TaskExecutionService taskExecutionService;
 
+    private final DorisService doris;
+
     public PlatformActionService(CommandExecutorService commandExecutorService,
-                                 TaskExecutionService taskExecutionService) {
+                                 TaskExecutionService taskExecutionService, DorisService doris) {
+        this.doris = doris;
         this.commandExecutorService = commandExecutorService;
         this.taskExecutionService = taskExecutionService;
     }
@@ -39,6 +42,14 @@ public class PlatformActionService {
             }
             return submit("ds_publish", "PUBLISH",
                     Arrays.asList("python3", "scripts/publish_dolphinscheduler.py", mode), 300, triggeredBy);
+        }
+        if ("doris-preview".equals(action) || "doris-apply".equals(action)) {
+            String source = request == null ? null : request.getSource();
+            if ("doris-preview".equals(action)) {
+                return commandExecutorService.run(doris.command(source, "preview"), 15);
+            }
+            List<String> command = doris.command(source, "apply");
+            return submit("doris_" + source.replace(".", "__"), "REALTIME", command, 120, triggeredBy);
         }
         if ("realtime-kafka-kudu-once".equals(action)) {
             return submit("realtime_kafka_kudu_once", "REALTIME", Arrays.asList(

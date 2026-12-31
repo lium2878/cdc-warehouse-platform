@@ -1,0 +1,23 @@
+{
+  "dwd": {
+    "transform": {"order_status": "upper_trim", "pay_amount": "decimal_18_2"},
+    "not_null": ["id", "user_id", "dt", "order_status", "pay_amount"],
+    "non_negative": ["pay_amount"],
+    "unique": ["id"]
+  },
+  "dws": {
+    "where": {"order_status": "PAID"},
+    "group_by": ["dt", "user_id"],
+    "metrics": {
+      "user_paid_gbp": {"op": "sum", "column": "pay_amount"},
+      "user_orders": {"op": "count", "column": "id"}
+    }
+  },
+  "ads": {
+    "group_by": ["dt"],
+    "metrics": {
+      "paid_gbp": {"op": "sum", "column": "user_paid_gbp"},
+      "paid_orders": {"op": "sum", "column": "user_orders"}
+    }
+  }
+}

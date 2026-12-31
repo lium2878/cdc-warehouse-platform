@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from warehouse.metadata_loader import validate_metadata
 from warehouse.generator.render_hive_ddl import render_ods_binlog_ddl, render_ods_ddl
 from warehouse.generator.render_ods_merge_sql import render as render_ods_merge_sql
 
@@ -21,16 +22,16 @@ def build_table_metadata(
     database = dba_metadata["source_database"]
     table = dba_metadata["source_table"]
     code = table_code(database, table)
-    return {
+    return validate_metadata({
         "source_database": database,
         "source_table": table,
         "ods_binlog_table": f"ods_binlog_{code}_di",
         "ods_table": f"ods_{code}_dic",
-        "primary_keys": primary_keys,
+        "primary_keys": [key.strip() for key in primary_keys],
         "version_column": version_column,
         "partition_column": partition_column,
         "columns": dba_metadata["columns"]
-    }
+    })
 
 
 def build_dolphinscheduler_task(metadata: dict[str, Any]) -> dict[str, Any]:

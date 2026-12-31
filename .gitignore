@@ -4,6 +4,7 @@ __pycache__/
 .venv-kudu/
 .DS_Store
 data/kafka/
+data/acceptance/
 data/lake/
 data/progress/
 data/checkpoints/
@@ -18,6 +19,7 @@ data/runtime/
 data/hdfs/
 data/hive/
 data/ops/
+data/task-executions/
 .idea/
 target/
 platform/springboot-admin/.m2/

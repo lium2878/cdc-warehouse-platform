@@ -44,22 +44,18 @@ def _apply_sensitive_rules(parsed, rules_path: str | None):
     )
 
 
-def run_local_file_batch(
-    topic_file: str,
-    output_root: str,
-    master: str = "local[2]",
-    sensitive_rules: str | None = "metadata/rules/sensitive_columns.json",
-) -> None:
-    from pyspark.sql.functions import col, from_json, struct, to_json
-    from warehouse.spark_runtime.maxwell_schema import maxwell_schema
+def event_day():
+    from pyspark.sql.functions import col, from_unixtime
 
-    spark = create_spark("cdc-offline-local-file", master)
-    raw = spark.read.text(topic_file)
-    parsed = raw.select(from_json(col("value"), maxwell_schema()).alias("event")).select("event.*")
-    parsed = _apply_sensitive_rules(parsed, sensitive_rules)
-    out = (
+    return from_unixtime(col("ts"), "yyyy-MM-dd")
+
+
+def binlog_frame(parsed):
+    from pyspark.sql.functions import col, struct, to_json
+
+    return (
         parsed
-        .withColumn("dt", col("data").getItem("ctime").substr(1, 10))
+        .withColumn("dt", event_day())
         .select(
             col("database").alias("database_name"),
             col("table").alias("table_name"),
@@ -74,8 +70,57 @@ def run_local_file_batch(
             col("dt"),
         )
     )
-    out.write.mode("append").partitionBy("db", "table", "dt").parquet(f"{output_root}/ods_binlog")
-    spark.stop()
+
+def run_local_file_batch(
+    topic_file: str,
+    output_root: str,
+    master: str = "local[2]",
+    sensitive_rules: str | None = "metadata/rules/sensitive_columns.json",
+    spark=None,
+) -> None:
+    from pyspark.sql.functions import col, from_json
+    from warehouse.spark_runtime.maxwell_schema import maxwell_schema
+
+    owned = spark is None
+    spark = spark or create_spark("cdc-offline-local-file", master)
+    try:
+        raw = spark.read.text(topic_file)
+        parsed = raw.select(from_json(col("value"), maxwell_schema()).alias("event")).select("event.*")
+        parsed = _apply_sensitive_rules(parsed, sensitive_rules)
+        out = binlog_frame(parsed)
+        out.write.mode("append").partitionBy("db", "table", "dt").parquet(f"{output_root}/ods_binlog")
+    finally:
+        if owned:
+            spark.stop()
+
+
+def track_committed_files(spark, output_root, checkpoint, progress_root, trigger_seconds=None):
+    """Read the file sink's commit log, never a separate Kafka offset stream."""
+    from pyspark.sql.functions import max as spark_max
+    from warehouse.jobs.delay_gate import write_progress
+
+    def update_progress(batch, batch_id):
+        rows = (batch.where("type IN ('insert','update','delete') AND ts IS NOT NULL")
+                .groupBy("database_name", "table_name")
+                .agg(spark_max("ts").alias("ts"))
+                .withColumn("dt", event_day()).collect())
+        for row in rows:
+            write_progress(progress_root, row.database_name, row.table_name, row.ts, row.dt)
+        if rows:
+            print(f"[committed-progress] batch={batch_id} tables={len(rows)}", flush=True)
+
+    # Spark decides whether to use the commit log at first discovery.
+    log = spark._jvm.org.apache.hadoop.fs.Path(f"{output_root}/ods_binlog/_spark_metadata")
+    if not log.getFileSystem(spark._jsc.hadoopConfiguration()).mkdirs(log):
+        raise IOError(f"cannot initialize file sink commit log: {log}")
+    source = (spark.readStream.schema("database_name STRING, table_name STRING, type STRING, ts BIGINT, db STRING, table STRING, dt STRING")
+              .option("maxFilesPerTrigger", 500)
+              .parquet(f"{output_root}/ods_binlog"))
+    writer = (source.writeStream.foreachBatch(update_progress)
+              .option("checkpointLocation", f"{checkpoint.rstrip('/')}/committed-progress-v2"))
+    if trigger_seconds:
+        writer = writer.trigger(processingTime=f"{trigger_seconds} seconds")
+    return writer.start()
 
 
 def run_kafka_stream(
@@ -93,9 +138,8 @@ def run_kafka_stream(
     sensitive_alert_path: str | None = None,
     progress_root: str | None = None,
 ) -> None:
-    from pyspark.sql.functions import col, current_timestamp, from_json, max as spark_max, size, struct, to_json
+    from pyspark.sql.functions import col, current_timestamp, from_json, size
     from warehouse.spark_runtime.maxwell_schema import maxwell_schema
-    from warehouse.jobs.delay_gate import write_progress
 
     spark = create_spark("cdc-offline-kafka-stream", master)
     reader = (
@@ -126,31 +170,6 @@ def run_kafka_stream(
 
     parsed = parsed.where(col("event").isNotNull()).select("event.*")
     parsed = _apply_sensitive_rules(parsed, sensitive_rules)
-    if progress_root:
-        def update_progress(batch_df, batch_id):
-            rows = (
-                batch_df.withColumn("partition_dt", col("data").getItem("ctime").substr(1, 10))
-                .groupBy("database", "table")
-                .agg(spark_max("ts").alias("latest_event_ts"), spark_max("partition_dt").alias("partition_dt"))
-                .collect()
-            )
-            for row in rows:
-                write_progress(
-                    progress_root,
-                    row["database"],
-                    row["table"],
-                    int(row["latest_event_ts"]),
-                    row["partition_dt"] or "",
-                )
-            if rows:
-                print(f"[offline-progress] batch={batch_id} tables={len(rows)}", flush=True)
-
-        (
-            parsed.writeStream.foreachBatch(update_progress)
-            .option("checkpointLocation", f"{checkpoint.rstrip('/')}/progress")
-            .outputMode("append")
-            .start()
-        )
     if sensitive_alert_path and "sensitive_hits" in parsed.columns:
         (
             parsed.where(size(col("sensitive_hits")) > 0)
@@ -161,23 +180,7 @@ def run_kafka_stream(
             .outputMode("append")
             .start()
         )
-    events = (
-        parsed
-        .withColumn("dt", col("data").getItem("ctime").substr(1, 10))
-        .select(
-            col("database").alias("database_name"),
-            col("table").alias("table_name"),
-            col("type"),
-            col("ts"),
-            col("xid"),
-            to_json(struct(*[col(name) for name in parsed.columns])).alias("raw_json"),
-            to_json(col("data")).alias("data_json"),
-            to_json(col("old")).alias("old_json"),
-            col("database").alias("db"),
-            col("table"),
-            col("dt"),
-        )
-    )
+    events = binlog_frame(parsed)
     writer = (
         events.writeStream
         .format("parquet")
@@ -189,6 +192,8 @@ def run_kafka_stream(
     if trigger_seconds:
         writer = writer.trigger(processingTime=f"{trigger_seconds} seconds")
     writer.start()
+    if progress_root:
+        track_committed_files(spark, output_root, checkpoint, progress_root, trigger_seconds)
     spark.streams.awaitAnyTermination()
 
 

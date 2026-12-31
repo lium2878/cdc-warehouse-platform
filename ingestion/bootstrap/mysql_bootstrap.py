@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import subprocess
@@ -80,12 +81,23 @@ def mysql_query_tsv_docker(
 
 
 def mysql_query_tsv_direct(sql: str, host: str, port: int, user: str, password: str) -> str:
+    with closing(_connect(host, port, user, password)) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(sql)
+            lines = []
+            for row in cursor:
+                values = [r"\N" if value is None else str(value) for value in row]
+                lines.append("\t".join(values))
+        return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _connect(host, port, user, password):
     try:
         import pymysql
     except ImportError as exc:
         raise RuntimeError("PyMySQL is required for direct MySQL bootstrap") from exc
 
-    connection = pymysql.connect(
+    return pymysql.connect(
         host=host,
         port=port,
         user=user,
@@ -94,27 +106,55 @@ def mysql_query_tsv_direct(sql: str, host: str, port: int, user: str, password: 
         connect_timeout=int(os.environ.get("SOURCE_MYSQL_CONNECT_TIMEOUT", "10")),
         read_timeout=int(os.environ.get("SOURCE_MYSQL_READ_TIMEOUT", "300")),
     )
-    try:
-        with connection.cursor() as cursor:
-            cursor.execute(sql)
-            lines = []
-            for row in cursor:
-                values = [r"\N" if value is None else str(value) for value in row]
-                lines.append("\t".join(values))
-        return "\n".join(lines) + ("\n" if lines else "")
-    finally:
-        connection.close()
 
 
-def coerce_value(value: str | None, hive_type: str) -> Any:
-    if value is None or value == r"\N":
+def consistent_snapshot(metadata, host, port, user, password):
+    """MySQL 8.0, direct connections to one primary, InnoDB only."""
+    from warehouse.binlog_position import parse_position
+
+    db, name = metadata["source_database"], metadata["source_table"]
+    table = f"{quote_identifier(db)}.{quote_identifier(name)}"
+    args = (host, port, user, password)
+    with closing(_connect(*args)) as reader, reader.cursor() as scan:
+        scan.execute("SET SESSION lock_wait_timeout = 5")
+        scan.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        # The second session can release its lock without committing the read view.
+        with closing(_connect(*args)) as guard, guard.cursor() as lock:
+            lock.execute("SET SESSION lock_wait_timeout = 5")
+            lock.execute(f"LOCK TABLES {table} READ")
+            try:
+                scan.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+                scan.execute(f"SELECT 1 FROM {table} LIMIT 0")
+                scan.execute("SELECT ENGINE FROM information_schema.tables "
+                             "WHERE table_schema=%s AND table_name=%s", (db, name))
+                if scan.fetchone() != ("InnoDB",):
+                    raise ValueError("positioned snapshots require InnoDB")
+                lock.execute("SHOW MASTER STATUS")
+                status = lock.fetchone()
+                if not status:
+                    raise RuntimeError("MySQL binary logging is disabled")
+                position = f"{status[0]}:{status[1]}"
+                parse_position(position)
+            finally:
+                lock.execute("UNLOCK TABLES")
+        scan.execute(build_select_sql(metadata))
+        rows = [
+            {column["name"]: coerce_value(value, column["type"], from_tsv=False)
+             for column, value in zip(metadata["columns"], record)}
+            for record in scan
+        ]
+    return rows, position
+
+
+def coerce_value(value: Any, hive_type: str, *, from_tsv=True) -> Any:
+    if value is None or (from_tsv and value == r"\N"):
         return None
     normalized_type = hive_type.lower()
     if normalized_type in {"bigint", "int", "integer", "smallint", "tinyint"}:
         return int(value)
     if normalized_type in {"double", "float", "decimal"}:
         return float(value)
-    return value
+    return str(value)
 
 
 def rows_from_tsv(tsv: str, metadata: dict[str, Any]) -> list[dict[str, Any]]:

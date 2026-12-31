@@ -27,6 +27,11 @@ class TableOnboardingTest(unittest.TestCase):
         self.assertEqual(metadata["ods_table"], "ods_sales_order_info_dic")
         self.assertEqual(metadata["ods_binlog_table"], "ods_binlog_sales_order_info_di")
 
+    def test_invalid_references_and_duplicate_keys_are_rejected(self):
+        for keys in (["missing"], ["id", "id"], ["ver"]):
+            with self.assertRaises(ValueError):
+                build_table_metadata(DBA_METADATA, keys, "ver", "ctime")
+
     def test_onboard_table_outputs_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

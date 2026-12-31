@@ -1,6 +1,8 @@
 package com.example.warehouse.controller;
 
 import com.example.warehouse.model.RealtimeSnapshot;
+import com.example.warehouse.service.DorisService;
+import org.springframework.web.bind.annotation.RequestParam;
 import com.example.warehouse.service.PlatformActionService;
 import com.example.warehouse.service.RealtimeService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -21,7 +23,10 @@ public class RealtimeController {
     private final RealtimeService realtimeService;
     private final PlatformActionService platformActionService;
 
-    public RealtimeController(RealtimeService realtimeService, PlatformActionService platformActionService) {
+    private final DorisService doris;
+
+    public RealtimeController(RealtimeService realtimeService, PlatformActionService platformActionService, DorisService doris) {
+        this.doris = doris;
         this.realtimeService = realtimeService;
         this.platformActionService = platformActionService;
     }
@@ -29,8 +34,28 @@ public class RealtimeController {
     @GetMapping("/realtime")
     @Operation(summary = "Realtime warehouse page")
     public String realtime(Model model) {
+        model.addAttribute("dorisEnabled", !doris.sources().isEmpty());
         model.addAttribute("snapshot", realtimeService.snapshot());
         return "realtime";
+    }
+
+    @GetMapping("/realtime/doris")
+    public String doris(Model model) {
+        model.addAttribute("sources", doris.sources());
+        return "doris";
+    }
+
+    @GetMapping("/api/realtime/doris")
+    @ResponseBody
+    public ResponseEntity<?> dorisStatus(@RequestParam String source) {
+        try {
+            return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                    .body(doris.status(source));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", ex.getMessage()));
+        } catch (IllegalStateException ex) {
+            return ResponseEntity.status(503).body(Collections.singletonMap("error", ex.getMessage()));
+        }
     }
 
     @GetMapping("/api/realtime")

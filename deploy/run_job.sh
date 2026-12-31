@@ -77,6 +77,8 @@ run_spark_streaming() {
     "${KAFKA_TOPIC:-cdc.incremental.binlog}"
     "${LAKE_ROOT}"
     "${checkpoint}"
+    --master "${SPARK_MASTER:-local[2]}"
+    --fail-on-data-loss
     --starting-offsets "${SPARK_STARTING_OFFSETS:-latest}"
     --max-offsets-per-trigger "${SPARK_MAX_OFFSETS_PER_TRIGGER:-1000}"
     --trigger-seconds "${SPARK_STREAMING_INTERVAL_SECONDS:-5}"
@@ -91,9 +93,7 @@ run_spark_streaming() {
   if [[ -n "${SPARK_SENSITIVE_ALERT_PATH:-}" ]]; then
     command+=(--sensitive-alert-path "${SPARK_SENSITIVE_ALERT_PATH}")
   fi
-  if [[ -n "${PROGRESS_ROOT:-}" ]]; then
-    command+=(--progress-root "${PROGRESS_ROOT}")
-  fi
+  command+=(--progress-root "${PROGRESS_ROOT:-data/progress}")
 
   "${command[@]}"
 }

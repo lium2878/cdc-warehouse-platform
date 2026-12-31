@@ -3,16 +3,18 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 from pathlib import Path
 
 from ingestion.bootstrap.mysql_bootstrap import (
     build_bootstrap_events,
     build_select_sql,
+    consistent_snapshot,
     mysql_query_tsv,
     rows_from_tsv,
     write_events,
 )
-from scripts.bootstrap_mysql_table import append_ods_binlog
+from scripts.bootstrap_mysql_table import append_ods_binlog, replace_ods_binlog, replace_ods_snapshot
 from warehouse.storage.binlog_parquet import read_local_parquet, row_to_event
 
 
@@ -35,6 +37,67 @@ METADATA = {
 
 
 class MysqlBootstrapTest(unittest.TestCase):
+    def test_consistent_snapshot_unlocks_before_scan(self):
+        reader, guard = MagicMock(), MagicMock()
+        scan = reader.cursor.return_value.__enter__.return_value
+        lock = guard.cursor.return_value.__enter__.return_value
+        statements = []
+        scan.execute.side_effect = lock.execute.side_effect = lambda sql, *args: statements.append(sql)
+        lock.fetchone.return_value = ("mysql-bin.000001", 100)
+        scan.fetchone.return_value = ("InnoDB",)
+        scan.__iter__.return_value = [(1, "a\tb", "test", "2026-07-06", None, 1, None)]
+        with patch("ingestion.bootstrap.mysql_bootstrap._connect", side_effect=[reader, guard]):
+            rows, position = consistent_snapshot(METADATA, "primary", 3306, "user", "password")
+        self.assertEqual(position, "mysql-bin.000001:100")
+        self.assertEqual(rows[0]["batchnumber"], "a\tb")
+        self.assertEqual(statements[-3:], ["SHOW MASTER STATUS", "UNLOCK TABLES", build_select_sql(METADATA)])
+        self.assertLess(statements.index("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"),
+                        statements.index("SHOW MASTER STATUS"))
+        scan.fetchone.return_value = ("MyISAM",)
+        with patch("ingestion.bootstrap.mysql_bootstrap._connect", side_effect=[reader, guard]):
+            with self.assertRaisesRegex(ValueError, "InnoDB"):
+                consistent_snapshot(METADATA, "primary", 3306, "user", "password")
+        self.assertEqual(statements[-1], "UNLOCK TABLES")
+
+    def test_snapshot_swap_and_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta = root / "meta.json"
+            meta.write_text(json.dumps(METADATA))
+            row = dict.fromkeys(c["name"] for c in METADATA["columns"])
+            row.update(id=1, ver=1, ctime="2026-07-01")
+            events = write_events(build_bootstrap_events([row], METADATA), root / "full.jsonl")
+            old, = replace_ods_snapshot(meta, root, events, initialize=True)
+            with self.assertRaises(FileExistsError):
+                replace_ods_snapshot(meta, root, events, initialize=True)
+            marker = old.parent / "_deleted"
+            marker.mkdir()
+            (old.parent / "part-spark.parquet").touch()
+            row.update(ctime="2026-07-02")
+            write_events(build_bootstrap_events([row], METADATA), events)
+            rename = Path.rename
+
+            def fail_publish(src, dst):
+                if src.name.startswith("_stage_"):
+                    raise OSError("publish failure")
+                return rename(src, dst)
+
+            with patch.object(Path, "rename", fail_publish), self.assertRaisesRegex(OSError, "publish failure"):
+                replace_ods_snapshot(meta, root, events)
+            self.assertTrue(old.exists())
+            self.assertTrue(marker.exists())
+            new, = replace_ods_snapshot(meta, root, events)
+            self.assertFalse(old.parent.exists())
+            self.assertTrue(new.exists())
+            replace_ods_snapshot(meta, root, events, position="mysql-bin.000001:100")
+            self.assertEqual((new.parent.parent / "_snapshot_position").read_text(), "mysql-bin.000001:100")
+            with self.assertRaisesRegex(ValueError, "without --with-position"):
+                replace_ods_snapshot(meta, root, events)
+            events.write_text("")
+            with self.assertRaises(ValueError):
+                replace_ods_snapshot(meta, root, events, position="mysql-bin.000001:200")
+            self.assertTrue(new.exists())
+
     def test_build_select_sql(self) -> None:
         sql = build_select_sql(METADATA)
         self.assertIn("from `basiccomment`.`avatar_commentbatchsource`", sql)
@@ -87,12 +150,26 @@ class MysqlBootstrapTest(unittest.TestCase):
             )
             first_file = write_events(first_event, root / "first.jsonl")
             second_file = write_events(second_event, root / "second.jsonl")
-            append_ods_binlog(metadata_path=metadata_path, lake_root=root / "lake", event_file=first_file, progress_root=None)
+            snapshot = root / "lake/ods/db=basiccomment/table=avatar_commentbatchsource/dt=2026-07-06/part-00000.parquet"
+            snapshot.parent.mkdir(parents=True)
+            snapshot.write_bytes(b"existing snapshot")
+            append_ods_binlog(metadata_path=metadata_path, lake_root=root / "lake", event_file=first_file, progress_root=root / 'progress')
             written = append_ods_binlog(metadata_path=metadata_path, lake_root=root / "lake", event_file=second_file, progress_root=None)
 
+            self.assertEqual(snapshot.read_bytes(), b"existing snapshot")
+            self.assertEqual(written[0].parent.name, "dt=1970-01-01")
             records = [row_to_event(row) for row in read_local_parquet(written[0])]
             self.assertEqual(len(records), 2)
             self.assertEqual(records[0]["type"], "bootstrap-insert")
+            self.assertFalse((root / "progress").exists())
+            stream = written[0].parent / "part-spark.parquet"
+            stream.touch()
+            history = stream.parent.parent / "dt=1969-12-31"
+            history.mkdir()
+            replace_ods_binlog(metadata_path, root / "lake", second_file)
+            self.assertTrue(stream.exists())
+            self.assertTrue(history.exists())
+            self.assertEqual(len(read_local_parquet(written[0])), 1)
 
 
 if __name__ == "__main__":

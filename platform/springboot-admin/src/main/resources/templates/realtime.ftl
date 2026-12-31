@@ -12,6 +12,7 @@
       <nav>
         <a href="/">Dashboard</a>
         <a href="/realtime">Realtime</a>
+        <#if dorisEnabled><a href="/realtime/doris">Doris</a></#if>
         <a href="/logs">Logs</a>
         <a href="/tasks">Task Config</a>
         <a href="/table-ops">Table Ops</a>

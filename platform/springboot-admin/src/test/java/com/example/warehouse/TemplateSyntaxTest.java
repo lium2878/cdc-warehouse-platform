@@ -18,5 +18,6 @@ class TemplateSyntaxTest {
         configuration.getTemplate("index.ftl");
         configuration.getTemplate("monitors.ftl");
         configuration.getTemplate("realtime.ftl");
+        configuration.getTemplate("doris.ftl");
     }
 }

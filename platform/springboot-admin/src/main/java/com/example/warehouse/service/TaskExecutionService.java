@@ -121,6 +121,10 @@ public class TaskExecutionService {
     public TaskExecution rerun(long executionId, String triggeredBy) {
         TaskExecution previous = repository.findById(executionId)
                 .orElseThrow(() -> new IllegalArgumentException("task execution not found: " + executionId));
+        if ("REALTIME".equals(previous.getTaskType()) && previous.getTaskName() != null
+                && previous.getTaskName().startsWith("doris_")) {
+            throw new IllegalStateException("Doris publication requires a new submission from the Doris page");
+        }
         if ("ONBOARDING".equals(previous.getTaskType())) {
             throw new IllegalStateException("onboarding tasks must be resubmitted from the onboarding page");
         }

@@ -94,6 +94,12 @@ class WebHdfsLake:
         with urlopen(request, timeout=20):
             return
 
+    def rename(self, source: HdfsPath, destination: HdfsPath) -> None:
+        url = self._url(source, "RENAME", destination=urlparse(str(destination)).path)
+        with urlopen(Request(url, method="PUT"), timeout=20) as response:
+            if json.load(response).get("boolean") is not True:
+                raise OSError(f"WebHDFS rename failed: {source} -> {destination}")
+
     def exists(self, path: HdfsPath) -> bool:
         try:
             with urlopen(self._url(path, "GETFILESTATUS"), timeout=20):
@@ -131,7 +137,8 @@ class WebHdfsLake:
     def _rewrite_redirect(self, location: str) -> str:
         parsed = urlparse(location)
         if self._namenode_host in {"localhost", "127.0.0.1"}:
-            netloc = f"{self._namenode_host}:{parsed.port or 9864}"
+            port = int(os.environ.get("WEBHDFS_DATANODE_PORT", parsed.port or 9864))
+            netloc = f"{self._namenode_host}:{port}"
         elif parsed.hostname in {"localhost", "127.0.0.1", "0.0.0.0"}:
             netloc = f"hdfs-datanode:{parsed.port or 9864}"
         else:

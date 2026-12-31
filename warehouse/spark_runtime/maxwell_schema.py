@@ -9,6 +9,7 @@ def maxwell_schema():
         StructField("table", StringType(), False),
         StructField("type", StringType(), False),
         StructField("ts", LongType(), False),
+        StructField("position", StringType(), True),
         StructField("xid", LongType(), True),
         StructField("data", MapType(StringType(), StringType()), True),
         StructField("old", MapType(StringType(), StringType()), True)

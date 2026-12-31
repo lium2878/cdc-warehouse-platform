@@ -25,7 +25,7 @@ def main() -> None:
     if bootstrap:
         command = ["python3", "scripts/bootstrap_mysql_table.py", str(outputs["metadata"])]
         if merge_bootstrap:
-            command.extend(["--replace-binlog", "--replace-ods"])
+            command.extend(["--replace-binlog", "--initialize-ods"])
         subprocess.run(command, check=True)
 
 

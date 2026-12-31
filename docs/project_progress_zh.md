@@ -536,7 +536,15 @@ Cookie Secure/SameSite 配置
 
 ## 6. 下一步建议
 
-优先级从高到低：
+### 6.1 技术验证计划（Doris 本地对照已完成）
+
+优先验证 Doris 和 Iceberg。现有 Kudu + Impala、Hive 外部表保留作为对照和回退路径，验证通过后再决定是否迁移。
+
+1. [Doris 本机实验记录](../realtime/doris/README.md)：两轮真实 Kafka 对照中 Doris 通过，现有 Kudu 微批写入发生跨批版本回退和删除行复活。已验证暂停恢复，未验证崩溃恢复。仍保留原默认链路，未切换生产。
+2. 离线链路使用 Spark SQL + Iceberg，复用 HDFS、Parquet 和 Hive Metastore。验证 MERGE INTO、跨分区历史更新、写入中断、幂等重跑和快照回滚。验收时检查失败批次不可见、回滚后数据与基准一致。
+3. 在本地 Mac 和 Linux 服务器分别记录版本、部署步骤及测试结果。Kafka KRaft、Debezium、Superset 后续单独评估，不与本轮验证捆绑。
+
+### 6.2 生产准备
 
 1. 找一台干净 Linux 服务器，按 `docs/deployment_guide_zh.md` 完整部署一次。
 2. 接一套真实 Kafka/HDFS/Hive 环境，跑 `control.sh preflight/health/smoke`。

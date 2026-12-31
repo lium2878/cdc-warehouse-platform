@@ -108,6 +108,15 @@ services:
       IMPALA_JDBC_URL: jdbc:hive2://host.docker.internal:21050/realtime;transportMode=binary;auth=noSasl
       IMPALA_HOST: host.docker.internal
       IMPALA_PORT: 21050
+      DORIS_TABLES: ${DORIS_TABLES:-}
+      DORIS_TOPIC: ${DORIS_TOPIC:-}
+      DORIS_HOST: ${DORIS_HOST:-host.docker.internal}
+      DORIS_PORT: ${DORIS_PORT:-19030}
+      DORIS_DATABASE: ${DORIS_DATABASE:-cdc_realtime}
+      DORIS_BROKERS: ${DORIS_BROKERS:-kafka:9092}
+      DORIS_REPLICAS: ${DORIS_REPLICAS:-1}
+      DORIS_USER: ${DORIS_USER:-root}
+      DORIS_PASSWORD: ${DORIS_PASSWORD:-}
       IMPALA_USER:
       IMPALA_PASSWORD:
       KUDU_MASTER_URL: http://localhost:8051
@@ -117,6 +126,15 @@ services:
     volumes:
       - ..:/workspace
 
+  kafka-init:
+    image: confluentinc/cp-kafka:7.6.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command: ["kafka-topics", "--bootstrap-server", "kafka:9092", "--create",
+              "--if-not-exists", "--topic", "${KAFKA_TOPIC:-cdc.incremental.binlog}",
+              "--partitions", "1", "--replication-factor", "1"]
+
   spark-streaming:
     build:
       context: ..
@@ -124,8 +142,8 @@ services:
     image: cdc-warehouse-spark-streaming:dev
     container_name: cdc-warehouse-spark-streaming
     depends_on:
-      kafka:
-        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       maxwell:
         condition: service_started
     working_dir: /workspace
@@ -136,6 +154,8 @@ services:
       KAFKA_TOPIC: ${KAFKA_TOPIC:-cdc.incremental.binlog}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       LAKE_ROOT: ${LAKE_ROOT:-hdfs://hdfs-namenode:8020/warehouse}
+      PROGRESS_ROOT: ${PROGRESS_ROOT:-hdfs://hdfs-namenode:8020/warehouse/progress}
+      WEBHDFS_ENDPOINT: http://hdfs-namenode:9870
       SPARK_STREAMING_INTERVAL_SECONDS: ${SPARK_STREAMING_INTERVAL_SECONDS:-5}
       SPARK_STREAMING_CHECKPOINT: ${SPARK_STREAMING_CHECKPOINT:-hdfs://hdfs-namenode:8020/warehouse/checkpoints/offline_sink}
       SPARK_KAFKA_PACKAGE: ${SPARK_KAFKA_PACKAGE:-org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1}

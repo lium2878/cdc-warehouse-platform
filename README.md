@@ -7,6 +7,20 @@ MySQL -> Maxwell -> Kafka -> ods_binlog -> ODS snapshot -> DIM/DWD/DWS/DWT/ADS
                          -> Kudu/Impala realtime path
 ```
 
+For a local Spark run without external services, see the [UK order acceptance example](examples/uk_orders/README.md).
+New Spark CDC partitions use Maxwell event time; ODS snapshots retain the configured business date.
+Review the cutover notes in the example before deploying over existing partitions.
+
+Preview a validated table plan without starting Spark:
+`python3 -m warehouse.sdk metadata/tables/trade.order_info.json`.
+For an existing classic Spark session, see [TablePlan and operational limits](examples/uk_orders/README.md#python-sdk).
+Use the [declarative order model](examples/uk_orders/README.md#配置化建模) to validate DWD quality rules and define DWS/ADS metrics on a Spark DataFrame.
+See [dimension joins and lineage](examples/uk_orders/README.md#维表关联与血缘) for a multi-table example and a dependency preview.
+The SDK also supports [Delta catalog tables](examples/uk_orders/README.md#delta-lake)
+using a supplied Spark session. This path does not require HDFS or change the default daily job.
+The daily PySpark job requires committed incremental Parquet progress beyond the business day.
+Bootstrap alone cannot satisfy the gate. For MySQL 8.0 InnoDB, see the optional [snapshot position mode](examples/uk_orders/README.md#mysql-位点模式) before enabling `--with-position`.
+
 This repo supports two deployment modes:
 
 - Local debug: Docker Compose starts MySQL, Maxwell, Kafka, HDFS, Hive, DolphinScheduler, SparkStreaming, and SpringBoot Admin.
@@ -21,6 +35,26 @@ Runtime interfaces:
 - Platform: SpringBoot + Freemarker admin console
 - Scheduler: DolphinScheduler workflow definitions
 - Debug fallbacks: local JSONL input plus Parquet lake data under `data/lake`
+
+For a standalone Kafka to Doris test and an optional comparison with the current Kudu writer, see the [Doris lab](realtime/doris/README.md).
+
+## Snapshot Integration Test
+
+From the repo root, with local Docker Compose v2, PyMySQL, PyArrow and the Hadoop distribution
+under `docker/hadoop/dist/hadoop` installed:
+
+```bash
+docker compose -f docker/docker-compose.yml build spark-streaming
+python3 scripts/smoke_position.py
+```
+
+This creates a disposable Compose project with private volumes and random loopback ports.
+It uses the default Maxwell topic, a fresh MySQL seed, Kafka, Spark Structured Streaming and HDFS.
+The test commits an update and a new order between opening the snapshot and scanning rows.
+A pre-snapshot delete at a higher version must not hide the new order. Expect two
+`ODS matches MySQL` lines comparing ID, version and amount. It calls PySpark merge directly,
+without the daily delay gate, Hive registration or scheduling. The script removes its own
+containers and volumes on exit.
 
 ## Local Quick Start
 

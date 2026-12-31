@@ -243,3 +243,45 @@ class LineageGraph:
                             "transform": finfo.get("transform", "?"),
                         })
         return {"source_field": source_field, "impacted_count": len(impacted), "impacted": impacted}
+
+
+def model_lineage(config, source, columns):
+    """Direct dependencies for a validated model, in execution order."""
+    tasks = {}
+    fields = {}
+    fact = "ods." + source
+    tasks[fact] = []
+    parents = [fact]
+    detail = {name: {"source": f"{fact}.{name}"} for name in columns}
+    for alias, spec in config.get("dimensions", {}).items():
+        upstream = "ods." + spec["source"]
+        node = "dim_" + alias
+        tasks[upstream] = []
+        tasks[node] = [upstream]
+        parents.append(node)
+        key = spec["key"]
+        fields[node] = {key: {"source": f"{upstream}.{key}"}}
+        for output, field in spec["select"].items():
+            fields[node][output] = {
+                "source": f"{upstream}.{field}",
+                "transform": spec.get("transform", {}).get(output, "direct"),
+            }
+            detail[output] = {"source": f"{node}.{output}",
+                              "join_on": [f"{fact}.{spec['fact_key']}", f"{node}.{key}"]}
+    for name, op in config["dwd"].get("transform", {}).items():
+        detail[name]["transform"] = op
+    tasks["dwd"] = parents
+    fields["dwd"] = detail
+    for layer, previous in (("dws", "dwd"), ("ads", "dws")):
+        tasks[layer] = [previous]
+        spec = config[layer]
+        groups = spec["group_by"]
+        fields[layer] = {name: {"source": f"{previous}.{name}", "transform": "group_by"}
+                         for name in groups}
+        for name, metric in spec["metrics"].items():
+            fields[layer][name] = {
+                "source": f"{previous}.{metric['column']}", "transform": metric["op"],
+                "group_by": [f"{previous}.{group}" for group in groups],
+                "where": {f"{previous}.{field}": value for field, value in spec.get("where", {}).items()},
+            }
+    return {"dependencies": tasks, "fields": fields}
