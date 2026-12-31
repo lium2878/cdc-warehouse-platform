@@ -102,10 +102,10 @@ bootstrap_table() {
 run_merge_dt() {
   local dt="$1"
   if [[ "${dry_run}" == "true" ]]; then
-    echo "[DRY RUN] BIZ_DT=${dt} bash deploy/run_job.sh daily-merge ${dt}"
+    echo "[DRY RUN] MERGE_SOURCE=${db}.${table} BIZ_DT=${dt} bash deploy/run_job.sh daily-merge ${dt}"
     return 0
   fi
-  BIZ_DT="${dt}" bash deploy/run_job.sh daily-merge "${dt}"
+  MERGE_SOURCE="${db}.${table}" BIZ_DT="${dt}" bash deploy/run_job.sh daily-merge "${dt}"
 }
 
 hive_scalar() {
@@ -203,7 +203,6 @@ case "${cmd}" in
     table="${2:?table required}"
     start_dt="${3:?start_dt required}"
     end_dt="${4:?end_dt required}"
-    bootstrap_table "${db}" "${table}"
     while IFS= read -r dt; do
       run_merge_dt "${dt}"
     done < <(date_range "${start_dt}" "${end_dt}")

@@ -7,8 +7,8 @@ from pathlib import Path
 
 from scripts.spark_sql_ods_merge_daily import binlog_partitions, run_daily_merge
 from warehouse.storage.binlog_parquet import event_to_binlog_row, write_local_parquet as write_binlog_parquet
-from warehouse.storage.parquet_table import read_local_parquet
-from warehouse.jobs.merge_ods_snapshot import merge_rows
+from unittest.mock import patch
+from warehouse.jobs.delay_gate import write_progress
 
 
 METADATA = {
@@ -26,26 +26,7 @@ METADATA = {
 
 
 class BinlogMergeTest(unittest.TestCase):
-    def test_update_wins_over_old_snapshot(self) -> None:
-        old_rows = [
-            {"id": "1", "batchnumber": "B1", "batchtype": "normal", "ctime": "2026-07-06 09:00:00", "utime": "2026-07-06 09:00:00", "ver": "1", "dt": "2026-07-06"}
-        ]
-        binlog_rows = [
-            {"binlog_type": 2, "id": "1", "batchnumber": "B1", "batchtype": "priority", "ctime": "2026-07-06 09:00:00", "utime": "2026-07-06 10:00:00", "ver": 2, "dt": "2026-07-06"}
-        ]
-        result = merge_rows(binlog_rows, old_rows, METADATA)
-        self.assertEqual(result[0]["batchtype"], "priority")
-
-    def test_delete_removes_latest_row(self) -> None:
-        old_rows = [
-            {"id": "1", "batchnumber": "B1", "batchtype": "normal", "ctime": "2026-07-06 09:00:00", "utime": "2026-07-06 09:00:00", "ver": "1", "dt": "2026-07-06"}
-        ]
-        binlog_rows = [
-            {"binlog_type": 3, "id": "1", "batchnumber": "B1", "batchtype": "normal", "ctime": "2026-07-06 09:00:00", "utime": "2026-07-06 11:00:00", "ver": 2, "dt": "2026-07-06"}
-        ]
-        self.assertEqual(merge_rows(binlog_rows, old_rows, METADATA), [])
-
-    def test_daily_merge_runs_local_fallback_once(self) -> None:
+    def test_daily_merge_dispatches_only_requested_table(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             metadata_root = root / "metadata"
@@ -80,21 +61,20 @@ class BinlogMergeTest(unittest.TestCase):
             partitions = binlog_partitions(metadata_path, root / "lake")
             self.assertEqual(partitions[0], "2026-07-06")
 
-            progress_dir = root / "progress"
-            progress_dir.mkdir()
-            (progress_dir / "basiccomment.avatar_commentbatchsource.json").write_text(json.dumps({
-                "database": "basiccomment",
-                "table": "avatar_commentbatchsource",
-                "latest_event_ts": 100,
-                "partition_dt": "2026-07-06",
-                "updated_at": 100
-            }), encoding="utf-8")
-
-            daily_messages = run_daily_merge(metadata_root, root / "lake", "2026-07-06", "local", root / "progress", 9999999999)
-            self.assertEqual(len(daily_messages), 1)
-            self.assertIn("dt=2026-07-06", daily_messages[0])
-            output = root / "lake/ods/db=basiccomment/table=avatar_commentbatchsource/dt=2026-07-06/part-00000.parquet"
-            self.assertEqual(read_local_parquet(output)[0]["batchnumber"], "B1")
+            (metadata_root / "ignored.json").write_text("invalid")
+            args = (metadata_root, root / "lake", "2026-07-06", root / "progress", 9999999999)
+            with self.assertRaisesRegex(ValueError, "unknown merge source"):
+                run_daily_merge(*args, source="bad.source")
+            with patch("scripts.spark_sql_ods_merge_daily.run_pyspark_merge") as merge:
+                source = metadata_path.stem
+                with self.assertRaisesRegex(RuntimeError, "blocked"):
+                    run_daily_merge(*args, source=source)
+                merge.assert_not_called()
+                write_progress(root / "progress", "basiccomment", "avatar_commentbatchsource", 100, "2026-07-07")
+                messages = run_daily_merge(*args, source=source)
+                self.assertEqual(len(messages), 1)
+                merge.assert_called_once_with(str(metadata_path), str(root / "lake"), "2026-07-06",
+                                              audit_root="data/ops/merge_audit", backup_root=None)
 
 
 if __name__ == "__main__":

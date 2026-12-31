@@ -33,6 +33,20 @@ jobs:
           scripts/check_dependencies.sh --mode ci
           scripts/test.sh
 
+      - uses: actions/setup-java@v4
+        if: matrix.python-version == '3.11'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Spark order reconciliation and publication recovery
+        if: matrix.python-version == '3.11'
+        env:
+          RUN_SPARK_ACCEPTANCE: '1'
+          SPARK_LOCAL_IP: 127.0.0.1
+          PYSPARK_PYTHON: ${{ github.workspace }}/.venv/bin/python
+        run: .venv/bin/python -m unittest discover -s tests -p test_orders_acceptance.py -v
+
   # ------------------------------------------------------------------
   # Java (SpringBoot) tests
   # ------------------------------------------------------------------

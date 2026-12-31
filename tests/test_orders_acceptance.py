@@ -2,36 +2,62 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import patch
 
-from warehouse.jobs.pyspark_ods_merge import _publish, read_events, run_pyspark_merge
+from warehouse.jobs.pyspark_ods_merge import read_events, run_pyspark_merge
 from warehouse.order_demo import run_orders
-
-
-class PublishTest(unittest.TestCase):
-    def test_failure_restores_previous_partitions(self):
-        files = {"a": 1, "b": 2, "a.new": 3, "b.new": 4}
-        fs = Mock()
-        fs.exists.side_effect = files.__contains__
-
-        def rename(src, dst):
-            if src == "b.new":
-                return False
-            files[dst] = files.pop(src)
-            return True
-
-        fs.rename.side_effect = rename
-        fs.delete.side_effect = lambda name, recursive: bool(files.pop(name))
-        with self.assertRaises(IOError):
-            _publish(fs, [(name, name + ".new", name + ".old") for name in ("a", "b")])
-        self.assertEqual(files, {"a": 1, "b": 2, "b.new": 4})
 
 
 @unittest.skipUnless(os.getenv("RUN_SPARK_ACCEPTANCE") == "1", "requires local Spark and Java")
 class OrderAcceptanceTest(unittest.TestCase):
+    def setUp(self):
+        worker = patch.dict(os.environ, PYSPARK_PYTHON=sys.executable)
+        worker.start()
+        self.addCleanup(worker.stop)
+
+    def test_interrupted_publication(self):
+        from warehouse.spark_runtime.session import create_spark
+        from warehouse.storage import partition_publish as pub
+
+        spark = create_spark("publish-recovery")
+        self.addCleanup(spark.stop)
+        path = spark._jvm.org.apache.hadoop.fs.Path
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fs = path(tmp).getFileSystem(spark._jsc.hadoopConfiguration())
+            old = base / "dt=2026-01-02"
+            old.mkdir()
+            (old / "history").touch()
+            entries = []
+            for day in ("2026-01-01", "2026-01-02"):
+                stage = base / f"_stage_{day}_42"
+                stage.mkdir()
+                entries.append((day, path(str(stage))))
+
+            rename = pub._rename
+
+            def interrupt(fs, src, dst):
+                if str(src) == str(entries[1][1]):
+                    raise KeyboardInterrupt()
+                rename(fs, src, dst)
+
+            with patch.object(pub, "_rename", interrupt), self.assertRaises(KeyboardInterrupt):
+                pub.publish(fs, path, tmp, "42", entries)
+            self.assertFalse(old.exists())
+            self.assertTrue((base / "dt=2026-01-01").exists())
+            pub.recover(fs, path, tmp, "orders")
+            pub.recover(fs, path, tmp, "orders")
+            self.assertTrue((old / "history").exists())
+            self.assertFalse((base / "dt=2026-01-01").exists())
+            (base / "_committed_43/old_2026-01-02").mkdir(parents=True)
+            pub.recover(fs, path, tmp, "orders")
+            self.assertTrue((old / "history").exists())
+            self.assertFalse((base / "_committed_43").exists())
+
     def test_positioned_snapshot(self):
         from warehouse.spark_runtime.session import create_spark
         from streaming.offline_sink.pyspark_kafka_to_hdfs import run_local_file_batch
@@ -136,6 +162,29 @@ class OrderAcceptanceTest(unittest.TestCase):
         sales = layers["ads"].first()
         self.assertEqual((str(sales.paid_gbp), sales.paid_orders), ("17.70", 3))
 
+    def test_layers_preserve_inactive_user_date(self):
+        from warehouse.jobs.pyspark_layer_sql import run_layers
+        from warehouse.spark_runtime.session import create_spark
+
+        spark = create_spark("layer-recovery")
+        self.addCleanup(spark.stop)
+        spark.conf.set("spark.sql.shuffle.partitions", "2")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pending = root / "ods/db=trade/table=order_info/_pending_123"
+            pending.mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "recover"):
+                run_layers(tmp, "2026-07-02", spark=spark)
+            pending.rmdir()
+            prev = root / "dwt/dwt_trade_user_td/dt=2026-07-01"
+            spark.sql("""SELECT 7L user_id, 2L total_order_cnt, 90D total_pay_amount,
+                         '2026-06-01' first_order_date, '2026-06-30' last_order_date""").write.parquet(str(prev))
+            run_layers(tmp, "2026-07-02", spark=spark)
+            user = spark.read.parquet(str(prev.parent / "dt=2026-07-02")).first()
+            self.assertEqual((user.last_order_date, user.total_order_cnt), ("2026-06-30", 2))
+            ads = spark.read.parquet(str(root / "ads/ads_trade_dashboard_1d/dt=2026-07-02"))
+            self.assertEqual(ads.where("metric_name = 'total_gmv'").first().metric_value, 90)
+
     def test_dimension_guards(self):
         from warehouse.model import build_layers
         from warehouse.spark_runtime.session import create_spark
@@ -177,8 +226,13 @@ class OrderAcceptanceTest(unittest.TestCase):
                 run_pyspark_merge("metadata/tables/trade.order_info.json", root,
                                   "2026-07-02", audit_root=None, spark=spark)
 
-            replay()
             base = root / "ods/db=trade/table=order_info"
+            # Legacy crash between renames: replay only stale updates. Order 3
+            # and the deletion marker for order 2 exist solely in the backup.
+            (base / "dt=2026-07-01").rename(base / "_previous_2026-07-01_123")
+            run_pyspark_merge("metadata/tables/trade.order_info.json", root,
+                              "2026-07-03", audit_root=None, spark=spark)
+            self.assertTrue((base / "dt=2026-07-01/_deleted").exists())
             rows = spark.read.parquet(str(base / "dt=*")).orderBy("id").collect()
             self.assertEqual([(r.id, r.ver) for r in rows], [(1, 2), (3, 1), (4, 1)])
             original = base / "dt=2026-07-01/part-00000.parquet"

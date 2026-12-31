@@ -2,7 +2,7 @@
 Description=Run CDC Warehouse Daily ODS Merge
 
 [Timer]
-OnCalendar=*-*-* 02:30:00
+OnCalendar=*-*-* 02:30:00 Asia/Shanghai
 Persistent=true
 Unit=cdc-daily-merge.service
 

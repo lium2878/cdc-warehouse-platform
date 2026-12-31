@@ -129,9 +129,9 @@ def run_kafka_stream(
     output_root: str,
     checkpoint: str,
     master: str = "local[2]",
-    starting_offsets: str = "latest",
+    starting_offsets: str = "earliest",
     max_offsets_per_trigger: int | None = None,
-    fail_on_data_loss: bool = False,
+    fail_on_data_loss: bool = True,
     bad_records_path: str | None = None,
     trigger_seconds: int | None = None,
     sensitive_rules: str | None = "metadata/rules/sensitive_columns.json",
@@ -213,9 +213,9 @@ def main() -> None:
     kafka.add_argument("output_root")
     kafka.add_argument("checkpoint")
     kafka.add_argument("--master", default="local[2]")
-    kafka.add_argument("--starting-offsets", default="latest", choices=["earliest", "latest"])
+    kafka.add_argument("--starting-offsets", default="earliest", choices=["earliest", "latest"])
     kafka.add_argument("--max-offsets-per-trigger", type=int, default=None)
-    kafka.add_argument("--fail-on-data-loss", action="store_true")
+    kafka.add_argument("--fail-on-data-loss", action="store_true", help=argparse.SUPPRESS)
     kafka.add_argument("--bad-records-path", default=None)
     kafka.add_argument("--trigger-seconds", type=int, default=None)
     kafka.add_argument("--sensitive-rules", default="metadata/rules/sensitive_columns.json")
@@ -236,7 +236,7 @@ def main() -> None:
             args.master,
             args.starting_offsets,
             args.max_offsets_per_trigger,
-            args.fail_on_data_loss,
+            True,
             args.bad_records_path,
             args.trigger_seconds,
             args.sensitive_rules,

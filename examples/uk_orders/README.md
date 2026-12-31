@@ -58,7 +58,7 @@ layers["ads"].orderBy("dt", "signup_month").show()
 
 旧数据按创建时间分区，代码不会迁移已有数据。切换前记录源端位点、备份快照及 checkpoint，在隔离目录按事件时间重放或重新初始化，按主键和金额对账通过后再切换。不能直接混用旧分区和新分区。默认采集会话和 MySQL bootstrap 使用上海时间，伦敦时间只用于本样例。事件时间迟到仍需重跑对应事件日。
 
-PySpark 的发布使用本地或 HDFS 同文件系统目录改名。必须保证单写者，改名失败尝试恢复原目录。跨分区读隔离、进程崩溃恢复、Kafka 分区完整性检查尚未实现。发生中断先核对隐藏的 _previous 和 _stage 目录。旧版 CSV 备份不含删除标记。样例未覆盖 Hive 注册、DolphinScheduler 或 Databricks。
+PySpark 的发布使用本地或 HDFS 同文件系统目录改名。必须保证单写者，改名失败尝试恢复原目录。下次进入合并时会恢复未提交批次，须先[重跑中断的事件日](../../docs/binlog_merge.md#recovery)。跨分区读隔离和 Kafka 分区完整性检查尚未实现。旧版 CSV 备份不含删除标记。样例未覆盖 Hive 注册、DolphinScheduler 或 Databricks。
 
 ## Python SDK
 

@@ -1,6 +1,6 @@
 {
-  "command": "spark-sql -f warehouse/sql/ods/merge/merge_ods_user_user_info_dic.sql",
+  "command": "MERGE_SOURCE=user.user_info bash deploy/run_job.sh daily-merge",
   "description": "Merge binlog to ODS snapshot for user.user_info",
   "name": "merge_ods_user_user_info_dic",
-  "type": "SPARK_SQL"
+  "type": "SHELL"
 }

@@ -49,6 +49,10 @@ The [synthetic UK orders](examples/uk_orders/events.jsonl) include a refund, a d
 
 The [daily sales model](metadata/models/uk_orders.json) and [cohort model](metadata/models/uk_order_cohorts.json) use the same order snapshot. The cohort model rejects duplicate user keys before joining, so a duplicated dimension row cannot inflate revenue. See the [example guide](examples/uk_orders/README.md) for output paths, time zones and test commands.
 
+## Support Scope
+
+The supported core is metadata, Spark CDC merge, declarative models, quality checks, lineage and order reconciliation. Spring Boot and Doris are experimental. Kudu/Impala, FineBI and DingTalk are legacy integrations outside core support. Iceberg and AI modeling are deferred. See the [three-phase roadmap](ROADMAP.md).
+
 ## Architecture
 
 ```mermaid
@@ -76,7 +80,6 @@ flowchart LR
 | Realtime | Kudu/Impala and optional Apache Doris | The current Kudu writer can apply stale events across batches; see [comparison results](realtime/doris/README.md) |
 | Operations | Spring Boot, FreeMarker, MySQL, DolphinScheduler workflows and Linux systemd scripts | Clean-server production validation is pending |
 
-Iceberg, additional source connectors and AI-assisted modeling are [planned work](ROADMAP.md), not runtime prerequisites.
 
 ## Python SDK
 
@@ -124,6 +127,12 @@ A pre-snapshot delete at a higher version must not hide the new order. Expect tw
 `ODS matches MySQL` lines comparing ID, version and amount. It calls PySpark merge directly,
 without the daily delay gate, Hive registration or scheduling. The script removes its own
 containers and volumes on exit.
+
+### Upgrading existing jobs
+
+Local and server Parquet merges now require PySpark. Replace existing generated Hive or Spark SQL merge commands in MySQL and external schedulers with `MERGE_SOURCE=trade.order_info bash deploy/run_job.sh daily-merge` (substitute the actual source). For initial snapshots use `--initialize-ods` instead of the old bootstrap `--merge` flag. Kafka starts at `earliest` for new checkpoints; update old environment files explicitly. Never delete an existing checkpoint to change the default.
+
+Read the [interrupted publication recovery procedure](docs/binlog_merge.md#recovery) before upgrading. The systemd daily service now runs layers after merge; avoid scheduling those same jobs twice.
 
 ## Local Docker Stack
 
@@ -248,7 +257,7 @@ mvn -f platform/springboot-admin/pom.xml test
 python3 scripts/validate_deployment_config.py
 ```
 
-Spark and Delta acceptance suites are opt-in. The default unit tests do not start Docker or validate a production cluster.
+Spark and Delta acceptance suites are opt-in locally. CI runs Spark order acceptance on Python 3.11. The default unit tests do not start Docker or validate a production cluster.
 
 - [Docker runbook](docs/docker_runbook.md) · [Deployment profiles](docs/deployment_profiles.md) · [Spring Boot and MySQL](docs/springboot_mysql.md)
 - [Architecture](docs/architecture.md) · [Binlog merge](docs/binlog_merge.md) · [Warehouse layers](docs/warehouse_layers.md)

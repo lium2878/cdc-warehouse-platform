@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,14 +10,14 @@ sys.path.insert(0, str(ROOT))
 
 from warehouse.storage.hdfs_web import WebHdfsLake, is_hdfs_root
 from warehouse.jobs.delay_gate import can_merge
-from warehouse.jobs.merge_ods_snapshot import run_merge
+from warehouse.jobs.pyspark_ods_merge import run_pyspark_merge
 from warehouse.metadata_loader import load_table_metadata
 
 DEFAULT_HDFS_ROOT = "hdfs://localhost:8020/warehouse"
 
 
 def default_biz_dt() -> str:
-    return (date.today() - timedelta(days=1)).isoformat()
+    return (datetime.now(timezone(timedelta(hours=8))).date() - timedelta(days=1)).isoformat()
 
 
 def binlog_partitions(metadata_path: Path, lake_root: str | Path) -> list[str]:
@@ -55,7 +55,6 @@ def run_one_merge(
     metadata_path: Path,
     lake_root: str | Path,
     process_dt: str,
-    engine: str,
     progress_root: str | Path,
     max_delay_seconds: int,
     audit_root: str | None = "data/ops/merge_audit",
@@ -67,42 +66,38 @@ def run_one_merge(
         metadata["source_database"],
         metadata["source_table"],
         max_delay_seconds,
-        require_committed=engine != "local",
-        after_day=process_dt if engine != "local" else None,
+        require_committed=True,
+        after_day=process_dt,
     )
     if not allowed:
         raise RuntimeError(f"delay gate blocked {metadata['source_database']}.{metadata['source_table']}: {reason}")
-    if engine in ("auto", "pyspark"):
-        from warehouse.spark_runtime.session import has_pyspark
-        if has_pyspark():
-            from warehouse.jobs.pyspark_ods_merge import run_pyspark_merge
-            return f"pyspark:{run_pyspark_merge(str(metadata_path), str(lake_root), process_dt, audit_root=audit_root, backup_root=backup_root)}"
-        if engine == "pyspark":
-            raise RuntimeError("pyspark not available")
-    if is_hdfs_root(lake_root):
-        raise ValueError("local merge cannot process HDFS")
-
-    written = run_merge(metadata_path, Path(lake_root), process_dt, Path(progress_root), max_delay_seconds)
-    return "local:" + ",".join(str(path) for path in written)
+    result = run_pyspark_merge(str(metadata_path), str(lake_root), process_dt,
+                               audit_root=audit_root, backup_root=backup_root)
+    return f"pyspark:{result}"
 
 
 def run_daily_merge(
     metadata_root: Path,
     lake_root: str | Path,
     biz_dt: str,
-    engine: str,
     progress_root: str | Path,
     max_delay_seconds: int,
     audit_root: str | None = "data/ops/merge_audit",
     backup_root: str | None = None,
+    source: str = "",
 ) -> list[str]:
     messages: list[str] = []
-    for metadata_path in sorted(metadata_root.glob("*.json")):
+    paths = sorted(metadata_root.glob("*.json"))
+    if source:
+        paths = [p for p in paths if p.stem == source]
+        if not paths:
+            raise ValueError(f"unknown merge source: {source}")
+    for metadata_path in paths:
         available_dt = set(binlog_partitions(metadata_path, lake_root))
         if biz_dt not in available_dt:
             messages.append(f"{metadata_path.name} dt={biz_dt} skipped:no_binlog_partition")
             continue
-        result = run_one_merge(metadata_path, lake_root, biz_dt, engine, progress_root, max_delay_seconds, audit_root, backup_root)
+        result = run_one_merge(metadata_path, lake_root, biz_dt, progress_root, max_delay_seconds, audit_root, backup_root)
         messages.append(f"{metadata_path.name} dt={biz_dt} {result}")
     return messages
 
@@ -112,7 +107,8 @@ def main() -> None:
     parser.add_argument("--metadata-root", default="metadata/tables")
     parser.add_argument("--lake-root", default=DEFAULT_HDFS_ROOT)
     parser.add_argument("--biz-dt", default=default_biz_dt())
-    parser.add_argument("--engine", choices=["auto", "pyspark", "local"], default="pyspark")
+    parser.add_argument("--engine", choices=["pyspark"], help=argparse.SUPPRESS)
+    parser.add_argument("--source", default="", help="Limit to one database.table")
     parser.add_argument("--progress-root", default="data/progress")
     parser.add_argument("--max-delay-seconds", type=int, default=1800)
     parser.add_argument("--audit-root", default="data/ops/merge_audit")
@@ -123,11 +119,11 @@ def main() -> None:
         Path(args.metadata_root),
         args.lake_root if is_hdfs_root(args.lake_root) else Path(args.lake_root),
         args.biz_dt,
-        args.engine,
         args.progress_root if is_hdfs_root(args.progress_root) else Path(args.progress_root),
         args.max_delay_seconds,
         args.audit_root,
         args.backup_root,
+        args.source,
     ):
         print(f"spark-sql-daily-merge {message}", flush=True)
 

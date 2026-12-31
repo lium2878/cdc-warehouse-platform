@@ -31,9 +31,9 @@ MySQL -> Maxwell -> Kafka -> Spark Streaming -> HDFS ods_binlog
 
 ## `warehouse/onboarding.py`
 
-平台侧新表接入辅助工具，负责根据 DBA 元数据生成内部元数据、Hive DDL 和 ODS merge SQL。
+平台侧新表接入辅助工具，负责根据 DBA 元数据生成内部元数据、Hive DDL 和 PySpark 合并任务。
 
-- `warehouse/onboarding.py`：根据 DBA 元数据生成项目需要的表元数据、Hive DDL 和 ODS merge SQL。面试重点：新增 MySQL 表接入数仓时，不手写所有 SQL，而是由元数据驱动生成。
+- `warehouse/onboarding.py`：根据 DBA 元数据生成项目需要的表元数据、Hive DDL 和 PySpark 合并任务。面试重点：新增 MySQL 表接入数仓时，不手写所有 SQL，而是由元数据驱动生成。
 
 ## `configs`
 
@@ -340,7 +340,7 @@ SpringBoot 数据管理平台。面试可以按 MVC 讲：Controller 接 HTTP，
 - `init_hdfs_hive.sh`：初始化 HDFS 目录和 Hive DDL。
 - `kafka_to_jsonl.sh`：把 Kafka topic 导出为 JSONL。
 - `local_smoke.sh`：本地全链路 smoke，启动组件并跑 HDFS/Hive E2E。
-- `onboard_table.py`：命令行接入新表，生成元数据、Hive DDL、merge SQL。
+- `onboard_table.py`：命令行接入新表，生成元数据、Hive DDL、PySpark 合并任务。
 - `publish_dolphinscheduler.py`：发布 DolphinScheduler 工作流，支持 audit/dry-run/live。
 - `refresh_ops_snapshot.sh`：刷新运行状态快照，供日志/首页读取。
 - `run_daily_ods_merge.sh`：每日 ODS merge 的本地兼容入口，内部转发到 `deploy/run_job.sh daily-merge`。
@@ -414,13 +414,11 @@ PySpark 公共运行时。
 ### `warehouse/generator`
 
 - `render_hive_ddl.py`：根据表元数据生成 Hive DDL。
-- `render_ods_merge_sql.py`：根据元数据渲染 ODS merge SQL。
 
 ### `warehouse/jobs`
 
 - `check_delay_gate.py`：命令行检查延迟门禁。
 - `delay_gate.py`：判断某表是否达到 merge 条件，避免数据没到齐就合并。
-- `merge_ods_snapshot.py`：本地 fallback merge 实现，保留用于单测和理解 merge 算法。
 - `pyspark_ods_merge.py`：真实 PySpark ODS merge，读取 HDFS `ods_binlog` 和旧 ODS，按主键/版本开窗，过滤 delete，覆盖写受影响 ODS 分区；同时写 merge audit JSON，并可把覆盖前旧分区备份到 `ods_backup`。
 - `warehouse/metadata_loader.py`：统一表元数据读取和校验入口，避免各任务散落读取 JSON；后续如果改成 MySQL 元数据中心，只需要收敛改这里。
 
@@ -438,7 +436,6 @@ Hive 数仓 SQL。结构按层级组织：
 
 - `warehouse/sql/ods_binlog/ddl/*.sql`：ods_binlog 外部表 DDL，承接 Maxwell 原始事件。
 - `warehouse/sql/ods/ddl/*.sql`：ODS 快照表 DDL。
-- `warehouse/sql/ods/merge/*.sql`：ODS merge SQL，体现 binlog 合并核心逻辑。
 - `warehouse/sql/dim/ddl/*.sql`：维度表 DDL。
 - `warehouse/sql/dim/jobs/*.sql`：维度层加工 SQL。
 - `warehouse/sql/dwd/ddl/*.sql`：明细事实层 DDL。
@@ -452,7 +449,6 @@ Hive 数仓 SQL。结构按层级组织：
 
 ### `warehouse/templates`
 
-- `warehouse/templates/ods_merge_snapshot.sql.j2`：ODS merge SQL 模板。面试重点：不同表只换元数据，merge 模式相同。
 
 ## 面试高频问法
 
@@ -490,4 +486,4 @@ Hive 数仓 SQL。结构按层级组织：
 
 ### 7. 项目哪里是真实部署，哪里是本地 fallback？
 
-答：默认主链路已经走 Docker/生产 HDFS、Hive、Kafka、Spark、Kudu/Impala。`warehouse/storage/local_lake.py` 和 `merge_ods_snapshot.py` 的本地模式主要用于单测和 debug，不是生产主链路。
+答：默认主链路已经走 Docker/生产 HDFS、Hive、Kafka、Spark、Kudu/Impala。本地 Parquet 和 HDFS 合并共用 PySpark。

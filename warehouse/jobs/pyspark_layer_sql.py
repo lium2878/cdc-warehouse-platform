@@ -23,27 +23,12 @@ def _empty_view(spark, view_name: str, schema: str) -> None:
     spark.createDataFrame([], schema).createOrReplaceTempView(view_name)
 
 
-def _read_csv_view(spark, view_name: str, path: str, schema: str, header: bool = False) -> None:
+def _read_table_view(spark, view_name: str, path: str, schema: str) -> None:
     if not _path_exists(spark, path):
         _empty_view(spark, view_name, schema)
         return
-    (
-        spark.read
-        .option("header", str(header).lower())
-        .schema(schema)
-        .csv(path)
-        .createOrReplaceTempView(view_name)
-    )
-
-
-def _read_table_view(spark, view_name: str, path: str, schema: str, header: bool = False) -> None:
-    if not _path_exists(spark, path):
-        _empty_view(spark, view_name, schema)
-        return
-    try:
-        spark.read.schema(schema).parquet(path).createOrReplaceTempView(view_name)
-    except Exception:
-        _read_csv_view(spark, view_name, path, schema, header)
+    (spark.read.option("ignoreCorruptFiles", "false").option("ignoreMissingFiles", "false")
+     .schema(schema).parquet(path).createOrReplaceTempView(view_name))
 
 
 def _write_partition(df, lake_root: str, layer: str, table: str, biz_dt: str) -> str:
@@ -55,27 +40,29 @@ def _write_partition(df, lake_root: str, layer: str, table: str, biz_dt: str) ->
 def _register_inputs(spark, lake_root: str, biz_dt: str) -> None:
     yesterday = spark.sql(f"select date_sub('{biz_dt}', 1) as dt").collect()[0]["dt"]
     root = lake_root.rstrip("/")
+    path = spark._jvm.org.apache.hadoop.fs.Path
+    fs = path(root).getFileSystem(spark._jsc.hadoopConfiguration())
+    for pattern in ("db=*/table=*/_pending_*", "db=*/_previous_*"):
+        if fs.globStatus(path(f"{root}/ods/{pattern}")):
+            raise RuntimeError("unresolved ODS publication; recover before running layers")
 
     _read_table_view(
         spark,
         "ods_basiccomment_avatar_commentbatchsource_dic",
         f"{root}/ods/db=basiccomment/table=avatar_commentbatchsource/dt={biz_dt}",
         "id long,batchnumber string,batchtype string,ctime string,utime string,ver int,source_channel string,dt string",
-        header=True,
     )
     _read_table_view(
         spark,
         "ods_user_user_info_dic",
         f"{root}/ods/db=user/table=user_info/dt={biz_dt}",
         "id long,user_name string,mobile string,email string,register_time string,ctime string,utime string,ver int,dt string",
-        header=True,
     )
     _read_table_view(
         spark,
         "ods_trade_order_info_dic",
         f"{root}/ods/db=trade/table=order_info/dt={biz_dt}",
         "id long,user_id long,order_no string,pay_amount double,order_status string,ctime string,utime string,ver int,dt string",
-        header=True,
     )
     _read_table_view(
         spark,
@@ -91,13 +78,13 @@ def _register_inputs(spark, lake_root: str, biz_dt: str) -> None:
     )
 
 
-def run_layers(lake_root: str, biz_dt: str, master: str = "local[2]") -> list[str]:
-    spark = create_spark("cdc-warehouse-layer-sql", master)
+def run_layers(lake_root: str, biz_dt: str, master: str = "local[2]", spark=None) -> list[str]:
+    owned = spark is None
+    spark = spark or create_spark("cdc-warehouse-layer-sql", master)
     spark.sparkContext.setLogLevel("WARN")
-    _register_inputs(spark, lake_root, biz_dt)
-
     written: list[str] = []
     try:
+        _register_inputs(spark, lake_root, biz_dt)
         dim_comment = spark.sql("""
             select 'normal' as batchtype, '普通批次' as batchtype_name, 0 as is_priority
             union all
@@ -173,7 +160,7 @@ def run_layers(lake_root: str, biz_dt: str, master: str = "local[2]") -> list[st
               coalesce(today.batchtype, yesterday.batchtype) as batchtype,
               coalesce(yesterday.total_batch_cnt, 0) + coalesce(today.batch_cnt, 0) as total_batch_cnt,
               coalesce(yesterday.priority_batch_cnt, 0) + coalesce(today.priority_batch_cnt, 0) as priority_batch_cnt,
-              '{biz_dt}' as latest_batch_time
+              case when today.batch_cnt > 0 then '{biz_dt}' else yesterday.latest_batch_time end as latest_batch_time
             from dws_comment_batch_1d today
             full outer join dwt_comment_batch_topic_td_yesterday yesterday
               on today.batchtype = yesterday.batchtype
@@ -187,7 +174,7 @@ def run_layers(lake_root: str, biz_dt: str, master: str = "local[2]") -> list[st
               coalesce(yesterday.total_order_cnt, 0) + coalesce(today.order_cnt, 0) as total_order_cnt,
               coalesce(yesterday.total_pay_amount, 0) + coalesce(today.pay_amount, 0) as total_pay_amount,
               coalesce(yesterday.first_order_date, '{biz_dt}') as first_order_date,
-              '{biz_dt}' as last_order_date
+              case when today.order_cnt > 0 then '{biz_dt}' else yesterday.last_order_date end as last_order_date
             from dws_trade_user_1d today
             full outer join dwt_trade_user_td_yesterday yesterday
               on today.user_id = yesterday.user_id
@@ -226,7 +213,8 @@ def run_layers(lake_root: str, biz_dt: str, master: str = "local[2]") -> list[st
         written.append(_write_partition(ads_trade, lake_root, "ads", "ads_trade_dashboard_1d", biz_dt))
         return written
     finally:
-        spark.stop()
+        if owned:
+            spark.stop()
 
 
 def main() -> None:

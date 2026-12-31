@@ -118,7 +118,7 @@ def run_stream(
         .option("kafka.bootstrap.servers", bootstrap_servers)
         .option("subscribe", topic)
         .option("startingOffsets", starting_offsets)
-        .option("failOnDataLoss", "false")
+        .option("failOnDataLoss", "true")
     )
     if max_offsets_per_trigger:
         reader = reader.option("maxOffsetsPerTrigger", str(max_offsets_per_trigger))
@@ -156,7 +156,7 @@ def main() -> None:
     parser.add_argument("topic")
     parser.add_argument("checkpoint")
     parser.add_argument("--master", default="local[2]")
-    parser.add_argument("--starting-offsets", choices=["earliest", "latest"], default="latest")
+    parser.add_argument("--starting-offsets", choices=["earliest", "latest"], default="earliest")
     parser.add_argument("--max-offsets-per-trigger", type=int, default=5000)
     parser.add_argument("--trigger-seconds", type=int, default=5)
     args = parser.parse_args()

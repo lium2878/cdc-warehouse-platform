@@ -39,7 +39,6 @@ public class OnboardingService {
                 "Generate metadata/tables/" + code + ".json",
                 "Generate ods_binlog DDL",
                 "Generate ods snapshot DDL",
-                "Generate SparkSQL merge SQL",
                 "Generate DolphinScheduler merge task",
                 "Bootstrap MySQL full data into ods_binlog",
                 "Replace ODS initial snapshot from MySQL full data"
@@ -90,8 +89,9 @@ public class OnboardingService {
         SparkTaskConfig task = new SparkTaskConfig();
         String odsTable = "ods_" + request.getDatabaseName().trim() + "_" + request.getTableName().trim() + "_dic";
         task.setTaskName("merge_" + odsTable);
-        task.setTaskType("SparkSQL");
-        task.setCommand("spark-sql -f warehouse/sql/ods/merge/merge_" + odsTable + ".sql");
+        task.setTaskType("SHELL");
+        task.setCommand("MERGE_SOURCE=" + request.getDatabaseName().trim() + "." + request.getTableName().trim()
+                + " bash deploy/run_job.sh daily-merge");
         task.setSchedule("0 30 2 * * ?");
         return task;
     }

@@ -82,7 +82,7 @@ read form input
   -> generate metadata JSON
   -> generate ods_binlog DDL
   -> generate ods DDL
-  -> generate ODS merge SQL
+  -> register the per-table PySpark merge command
   -> generate DolphinScheduler task JSON
   -> transaction: upsert table_metadata + sync_task
   -> mark SUCCESS only after command and transaction both succeed

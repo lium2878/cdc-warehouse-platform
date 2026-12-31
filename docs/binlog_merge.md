@@ -15,7 +15,7 @@ Algorithm:
 7. partition by primary key.
 8. order by version desc, binlog_type desc.
 9. keep row_number = 1.
-10. drop rows where latest binlog_type is delete.
+10. exclude deletes from live rows; keep key/version markers in _deleted.
 ```
 
 Tie breaker:
@@ -25,3 +25,13 @@ insert/bootstrap-insert = 1
 update                  = 2
 delete                  = 3
 ```
+
+## Recovery
+
+Single writer per table, local filesystem or HDFS only. No concurrent bootstrap, backfill or layer reads during publication. The two directory renames do not provide reader isolation.
+
+1. Stop competing writers and downstream readers. Identify the interrupted **event day** from scheduler logs. Preserve the full table including hidden files, and the input event partitions. CSV extracts lack deletion markers.
+2. Rerun that day first: `MERGE_SOURCE=trade.order_info bash deploy/run_job.sh daily-merge 2026-07-02` (replace source and date). The daily gate still applies. If a day has no input partition or the gate blocks, the merge is not entered and recovery has not run.
+3. Before reading ODS, the writer rolls back `_pending_<run>`. Old versions are restored from `old_<date>`, including tombstones. A `new_<date>` marker means the partition did not exist before publication. Renaming the journal to `_committed_<run>` commits the batch; only cleanup remains. Unpublished staging directories are discarded.
+4. A single legacy `_previous_<date>_<run>` can restore a missing partition. Ambiguous backups require manual inspection. Do not delete hidden directories to bypass an error.
+5. Reconcile keys, versions, tombstones and amounts before resuming dependent jobs. Recovery does not automatically replay missed event days or rebuild downstream history.

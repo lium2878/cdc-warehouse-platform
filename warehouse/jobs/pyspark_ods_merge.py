@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from warehouse.storage.partition_publish import publish, recover
 from warehouse.binlog_position import MARKER
 from warehouse.spark_runtime.cdc import column_types_for, invalid_keys_for, latest_by_key, prepare_changes
 from warehouse.spark_runtime.session import create_spark
@@ -23,29 +24,6 @@ def _write_audit(audit_root: str | None, payload: dict) -> None:
     audit_dir.mkdir(parents=True, exist_ok=True)
     name = "{database}.{table}.{process_dt}.{run_id}.json".format(**payload)
     (audit_dir / name).write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-
-
-def _publish(fs, entries):
-    # Same-filesystem renames. Keep the previous directories until all swaps succeed.
-    swapped = []
-    try:
-        for target, stage, previous in entries:
-            existed = fs.exists(target)
-            if existed and not fs.rename(target, previous):
-                raise IOError(f"cannot back up {target}")
-            swapped.append((target, previous, existed))
-            if not fs.rename(stage, target):
-                raise IOError(f"cannot publish {target}")
-    except Exception:
-        for target, previous, existed in reversed(swapped):
-            if fs.exists(target) and not fs.delete(target, True):
-                raise IOError(f"rollback failed for {target}; check {previous}")
-            if existed and not fs.rename(previous, target):
-                raise IOError(f"restore {previous} manually")
-        raise
-    for _, previous, existed in swapped:
-        if existed:
-            fs.delete(previous, True)
 
 
 def run_pyspark_merge(
@@ -109,11 +87,14 @@ def _merge(spark, resources, metadata_path, lake_root, process_dt, audit_root, b
         "partitions": [],
     }
 
-    raw = read_events(spark, lake_root, database, table, process_dt)
     position = None
     base = f"{lake_root}/ods/db={database}/table={table}"
     path = spark._jvm.org.apache.hadoop.fs.Path
     fs = path(base).getFileSystem(spark._jsc.hadoopConfiguration())
+    if str(fs.getScheme()) not in ("file", "hdfs"):
+        raise ValueError("directory swap requires a local or HDFS filesystem")
+    recover(fs, path, base, table)
+    raw = read_events(spark, lake_root, database, table, process_dt)
     marker = path(f"{base}/{MARKER}")
     if fs.exists(marker):
         stream = fs.open(marker)
@@ -133,14 +114,11 @@ def _merge(spark, resources, metadata_path, lake_root, process_dt, audit_root, b
         _write_audit(audit_root, audit)
         return base + ":empty"
 
-    if str(fs.getScheme()) not in ("file", "hdfs"):
-        raise ValueError("directory swap requires a local or HDFS filesystem")
     reader = spark.read.option("ignoreCorruptFiles", "false").option("ignoreMissingFiles", "false")
     entries = []
     for dt in affected_dt:
         target = path(f"{base}/dt={dt}")
         stage = path(f"{base}/_stage_{dt}_{run_id}")
-        previous = path(f"{base}/_previous_{dt}_{run_id}")
         resources.callback(fs.delete, stage, True)
         changes = binlog_rows.where(col("dt") == dt)
         candidates = changes
@@ -174,7 +152,7 @@ def _merge(spark, resources, metadata_path, lake_root, process_dt, audit_root, b
                 parts = fs.globStatus(path(str(stage) + "/part-*.parquet"))
                 if len(parts) != 1 or not fs.rename(parts[0].getPath(), path(str(stage) + "/part-00000.parquet")):
                     raise IOError(f"invalid local output: {stage}")
-            entries.append((target, stage, previous))
+            entries.append((dt, stage))
             audit["partitions"].append({
                 "dt": dt, "binlog_rows": changes.count(), "old_rows": old_count,
                 "output_rows": live.count(), "target_dir": str(target),
@@ -182,7 +160,7 @@ def _merge(spark, resources, metadata_path, lake_root, process_dt, audit_root, b
         finally:
             latest.unpersist()
 
-    _publish(fs, entries)
+    publish(fs, path, base, run_id, entries)
     audit["status"] = "success"
     _write_audit(audit_root, audit)
     return base

@@ -2,8 +2,8 @@
   {
     "id": 1,
     "taskName": "ods_merge_basiccomment_avatar_commentbatchsource",
-    "taskType": "SPARK_SQL",
-    "command": "hive -f warehouse/sql/ods/merge/merge_ods_basiccomment_avatar_commentbatchsource_dic.sql",
+    "taskType": "SHELL",
+    "command": "MERGE_SOURCE=basiccomment.avatar_commentbatchsource bash deploy/run_job.sh daily-merge",
     "schedule": "daily",
     "priority": 1,
     "enabled": true,
@@ -12,8 +12,8 @@
   {
     "id": 2,
     "taskName": "ods_merge_trade_order_info",
-    "taskType": "SPARK_SQL",
-    "command": "hive -f warehouse/sql/ods/merge/merge_ods_trade_order_info_dic.sql",
+    "taskType": "SHELL",
+    "command": "MERGE_SOURCE=trade.order_info bash deploy/run_job.sh daily-merge",
     "schedule": "daily",
     "priority": 1,
     "enabled": true,
@@ -22,8 +22,8 @@
   {
     "id": 3,
     "taskName": "ods_merge_user_user_info",
-    "taskType": "SPARK_SQL",
-    "command": "hive -f warehouse/sql/ods/merge/merge_ods_user_user_info_dic.sql",
+    "taskType": "SHELL",
+    "command": "MERGE_SOURCE=user.user_info bash deploy/run_job.sh daily-merge",
     "schedule": "daily",
     "priority": 1,
     "enabled": true,

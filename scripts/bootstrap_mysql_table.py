@@ -20,7 +20,6 @@ from warehouse.storage.binlog_parquet import event_to_binlog_row, read_hdfs_parq
 from warehouse.storage.parquet_table import parquet_bytes
 from warehouse.storage.parquet_table import write_local_parquet as write_table_parquet
 from warehouse.storage.local_lake import LocalLake
-from warehouse.jobs.merge_ods_snapshot import run_merge
 from warehouse.metadata_loader import load_table_metadata
 
 
@@ -160,12 +159,10 @@ def main() -> None:
     parser.add_argument("--with-position", action="store_true",
                         default=os.getenv("MYSQL_SNAPSHOT_WITH_POSITION") == "1",
                         help="Briefly read-lock the source table to capture a MySQL 8.0 InnoDB snapshot boundary.")
-    parser.add_argument("--merge", action="store_true", help="Run ODS merge after bootstrap sink.")
     parser.add_argument("--replace-binlog", action="store_true", help="Refresh only bootstrap files for the snapshot event days; retain streaming files.")
     snapshot = parser.add_mutually_exclusive_group()
     snapshot.add_argument("--initialize-ods", action="store_true", help="Create a new snapshot only.")
     snapshot.add_argument("--replace-ods", action="store_true", help="Replace ODS snapshot from current MySQL full data.")
-    parser.add_argument("--max-delay-seconds", type=int, default=None)
     args = parser.parse_args()
 
     metadata_path = Path(args.metadata_path)
@@ -180,7 +177,7 @@ def main() -> None:
     output = Path(args.output) if args.output else Path("data/kafka") / f"bootstrap.{metadata_path.stem}.jsonl"
     position = None
     if args.with_position:
-        if args.merge or not (args.initialize_ods or args.replace_ods):
+        if not (args.initialize_ods or args.replace_ods):
             parser.error("--with-position requires --initialize-ods or --replace-ods and PySpark merge")
         if args.mysql_mode == "docker" or not args.host:
             parser.error("--with-position requires a direct MySQL primary --host")
@@ -202,16 +199,6 @@ def main() -> None:
     if args.replace_ods or args.initialize_ods:
         for output_path in replace_ods_snapshot(metadata_path, args.lake_root, event_file, initialize=args.initialize_ods, position=position):
             print(f"ods_replaced: {output_path}")
-
-    if args.merge:
-        if is_hdfs_root(args.lake_root):
-            raise SystemExit("bootstrap --merge local fallback does not support HDFS. Run scripts/spark_sql_ods_merge_daily.py with --engine pyspark.")
-        for path in written:
-            partition_name = path.parent.name
-            process_dt = partition_name[3:] if partition_name.startswith("dt=") else partition_name
-            for output_path in run_merge(metadata_path, Path(args.lake_root), process_dt, Path(args.progress_root), args.max_delay_seconds):
-                print(f"ods: {output_path}")
-
 
 if __name__ == "__main__":
     main()

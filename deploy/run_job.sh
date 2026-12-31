@@ -56,7 +56,7 @@ find_pyspark_python() {
 }
 
 default_biz_dt() {
-  python3 - <<'PY'
+  TZ=Asia/Shanghai python3 - <<'PY'
 from datetime import date, timedelta
 print((date.today() - timedelta(days=1)).isoformat())
 PY
@@ -78,8 +78,7 @@ run_spark_streaming() {
     "${LAKE_ROOT}"
     "${checkpoint}"
     --master "${SPARK_MASTER:-local[2]}"
-    --fail-on-data-loss
-    --starting-offsets "${SPARK_STARTING_OFFSETS:-latest}"
+    --starting-offsets "${SPARK_STARTING_OFFSETS:-earliest}"
     --max-offsets-per-trigger "${SPARK_MAX_OFFSETS_PER_TRIGGER:-1000}"
     --trigger-seconds "${SPARK_STREAMING_INTERVAL_SECONDS:-5}"
   )
@@ -115,7 +114,7 @@ run_daily_merge() {
     "${pyspark_python}" scripts/spark_sql_ods_merge_daily.py \
     --lake-root "${lake_root}" \
     --biz-dt "${biz_dt}" \
-    --engine pyspark \
+    --source "${MERGE_SOURCE:-}" \
     --progress-root "${PROGRESS_ROOT:-data/progress}" \
     --max-delay-seconds "${DELAY_GATE_MAX_SECONDS:-1800}" \
     --audit-root "${MERGE_AUDIT_ROOT:-data/ops/merge_audit}" \
@@ -133,7 +132,7 @@ run_realtime_streaming() {
     "${KAFKA_TOPIC:-cdc.incremental.binlog}"
     "${REALTIME_STREAMING_CHECKPOINT:-${LAKE_ROOT:-hdfs://localhost:8020/warehouse}/checkpoints/realtime_kudu}"
     --master "${SPARK_MASTER:-local[2]}"
-    --starting-offsets "${SPARK_STARTING_OFFSETS:-latest}"
+    --starting-offsets "${SPARK_STARTING_OFFSETS:-earliest}"
     --max-offsets-per-trigger "${REALTIME_MAX_OFFSETS_PER_TRIGGER:-5000}"
     --trigger-seconds "${SPARK_STREAMING_INTERVAL_SECONDS:-5}"
   )
