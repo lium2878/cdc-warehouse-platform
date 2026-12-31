@@ -12,19 +12,30 @@ It complements Databricks and Hadoop. It does not replace Lakeflow, Unity Catalo
 
 | Path | What this repo owns | What the platform owns | Status |
 | --- | --- | --- | --- |
-| Databricks | Source metadata, CDC rules, JSON models, lineage, quality rules | AUTO CDC, expectations, Unity Catalog, Lakeflow, Jobs, Asset Bundles | Target path. Pipeline generation is Phase 2. A local Delta merge helper exists and is not a workspace deployment. |
-| Hadoop | Same metadata and models, plus this repo's PySpark tombstone merge | Kafka, Spark, Hive/Parquet, DolphinScheduler | Current runnable path. Local Docker is the test bed. |
+| Databricks | Source metadata, CDC rules, JSON models, lineage, quality rules | AUTO CDC, expectations, Unity Catalog, Lakeflow, Jobs, Asset Bundles | Target path. Pipeline generation is Phase 2. Realtime uses Lakeflow streaming tables, AUTO CDC, and Databricks SQL with materialized views. No extra realtime engine. A local Delta merge helper exists and is not a workspace deployment. |
+| Hadoop | Same metadata and models, plus this repo's PySpark tombstone merge | Kafka, Spark, Hive/Parquet, DolphinScheduler | Current runnable path. Local Docker is the test bed. Phase 3 adds Iceberg for batch layers and Doris for realtime queries. |
 
 On Databricks the project should generate native pipelines rather than ship a second merge engine. On Hadoop the PySpark merge in `warehouse/jobs/pyspark_ods_merge.py` is the supported ODS path.
 
+## Realtime serving
+
+| Path | Choice | Status |
+| --- | --- | --- |
+| Databricks | Lakeflow streaming tables from Kafka or Auto Loader, AUTO CDC into silver, Databricks SQL and materialized views | Planned with the Phase 2 adapter. No separate realtime engine. |
+| Hadoop | Apache Doris Unique Key upserts | Planned and supported in Phase 3. The current Doris lab is experimental. |
+| Kudu/Impala | Retired | Deprecated, to be removed. The stale-write bug will not be fixed. |
+| ClickHouse | Not planned now | Possible later as an optional sink, after an ADR comparing ClickHouse and Doris CDC updates. |
+
+See [ADR 0003](docs/adr/0003-realtime-serving.md).
+
 ## Not supported
 
-These components are still in the tree. They are experimental or unsupported:
+These components are still in the tree. They are experimental, deprecated, or unsupported:
 
 | Component | Label | Notes |
 | --- | --- | --- |
-| Kudu/Impala writer | Unsupported | Cross-batch writes can apply stale events. See [Doris comparison notes](realtime/doris/README.md). |
-| Apache Doris | Experimental | Isolated lab only. Not a default warehouse path. |
+| Kudu/Impala writer | Deprecated | To be removed. Cross-batch writes can apply stale events. That bug will not be fixed. See [Doris comparison notes](realtime/doris/README.md). |
+| Apache Doris | Experimental now; planned and supported in Phase 3 | Isolated lab only until the Hadoop realtime adapter lands. |
 | FineBI mapping | Unsupported | Documentation only. |
 | DingTalk, WeChat, Feishu alerts | Experimental | Optional webhook channels. File and email remain the simple alert path. |
 | Local Python merge | Unsupported | `warehouse/jobs/merge_ods_snapshot.py` drops deletes without tombstones. |
@@ -84,8 +95,9 @@ flowchart LR
 | ODS / silver | PySpark merge with delete tombstones | AUTO CDC sequenced by version |
 | Models | JSON models; daily SQL layers still exist and are not yet the published path | JSON models compiled to Unity Catalog gold tables |
 | Schedule | DolphinScheduler or `deploy/run_job.sh` | Asset Bundles / Jobs |
+| Realtime serving | Doris Unique Key tables in Phase 3 | Lakeflow streaming tables, Databricks SQL, materialized views |
 
-Details: [architecture](docs/architecture.md), [merge ADR](docs/adr/0002-merge-strategy.md), [order example](examples/uk_orders/README.md).
+Details: [architecture](docs/architecture.md), [merge ADR](docs/adr/0002-merge-strategy.md), [realtime ADR](docs/adr/0003-realtime-serving.md), [order example](examples/uk_orders/README.md).
 
 ## Core merge rule
 
@@ -127,7 +139,7 @@ cp -n .env.example .env
 ./scripts/dev_check.sh
 ```
 
-The standard stack uses HDFS and Hive. Realtime Kudu, Impala, and Doris clusters are separate and unsupported as product paths.
+The standard stack uses HDFS and Hive. Kudu and Impala are deprecated. The Doris lab is experimental until Phase 3.
 
 ```bash
 ./scripts/verify_end_to_end.sh
@@ -158,5 +170,6 @@ Spark and Delta acceptance suites are opt-in. Default CI does not start Docker. 
 - [Roadmap](ROADMAP.md)
 - [ADR 0001: scope and supported platforms](docs/adr/0001-scope-and-supported-platforms.md)
 - [ADR 0002: merge strategy](docs/adr/0002-merge-strategy.md)
+- [ADR 0003: realtime serving](docs/adr/0003-realtime-serving.md)
 - [Deployment guide](docs/deployment_guide.md) · [中文部署指南](docs/deployment_guide_zh.md)
 - [Binlog merge](docs/binlog_merge.md) · [Order example](examples/uk_orders/README.md)

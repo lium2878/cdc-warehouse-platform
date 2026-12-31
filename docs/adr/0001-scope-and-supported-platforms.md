@@ -14,11 +14,11 @@ UK interview readers need to see a senior data engineer making a scope choice, n
 Support two paths only:
 
 - **Databricks:** Unity Catalog tables, Lakeflow declarative pipelines, native AUTO CDC, expectations, Asset Bundles / Jobs.
-- **Hadoop:** Parquet/Hive now, Iceberg later, this repository's PySpark merge, DolphinScheduler.
+- **Hadoop:** Parquet/Hive now, Iceberg later, this repository's PySpark merge, DolphinScheduler. Phase 3 adds Doris for realtime queries.
 
 The local Hadoop/Docker stack is the Phase 1 test bed. Databricks Free Edition is the Phase 2 acceptance workspace.
 
-Keep Kudu/Impala, Doris, FineBI mapping, DingTalk/WeChat/Feishu alerts, the local Python merge, and the Spring Boot admin in the tree only as experimental or unsupported code. Do not present them as product paths.
+Keep FineBI mapping, DingTalk/WeChat/Feishu alerts, the local Python merge, and the Spring Boot admin in the tree only as experimental or unsupported code. Kudu/Impala is deprecated and will be removed. Doris is experimental until Phase 3, then the supported Hadoop realtime serving layer. See [ADR 0003](0003-realtime-serving.md).
 
 ## Consequences
 
