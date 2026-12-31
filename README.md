@@ -51,7 +51,7 @@ The [daily sales model](metadata/models/uk_orders.json) and [cohort model](metad
 
 ## Support Scope
 
-The supported core is metadata, Spark CDC merge, declarative models, quality checks, lineage and order reconciliation. Spring Boot remains experimental. Doris is experimental until phase 3, then the supported Hadoop realtime serving layer. Kudu/Impala is deprecated and will be removed; its stale-write bug will not be fixed. Iceberg is the phase 3 Hadoop table format. On Databricks, phase 2 uses Lakeflow AUTO CDC, Unity Catalog, and Asset Bundles or Jobs; realtime uses Lakeflow streaming tables plus Databricks SQL and materialized views, with no extra engine. ClickHouse is not planned. FineBI and DingTalk stay outside core support. AI modeling remains deferred. See the [three-phase roadmap](ROADMAP.md) and [ADRs](docs/adr/).
+The supported core is metadata, Spark CDC merge, declarative models, quality checks, lineage and order reconciliation. Spring Boot remains experimental. Doris is experimental until phase 3, then the supported Hadoop realtime serving layer. Kudu/Impala is deprecated and will be removed; its stale-write bug will not be fixed. Iceberg is the phase 3 Hadoop table format. On Databricks, phase 2 uses Lakeflow AUTO CDC sequenced by `STRUCT(ver, binlog_type)`, Unity Catalog, and Asset Bundles or Jobs; realtime uses Lakeflow streaming tables plus Databricks SQL and materialized views, with no extra engine. Hadoop Doris serving uses the experiment's sequence column and delete tombstones. ClickHouse is not planned. FineBI and DingTalk stay outside core support. AI modeling remains deferred. See the [three-phase roadmap](ROADMAP.md) and [ADRs](docs/adr/).
 
 ## Architecture
 

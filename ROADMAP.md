@@ -34,23 +34,23 @@
 ## 第二期：两个后端，同一个模型
 
 - [ ] 将 Hadoop 文件系统依赖收进 `backends/hadoop`，核心只依赖明确的读写契约。Hadoop 路径继续使用本仓库的墓碑合并引擎。
-- [ ] Databricks 路径按 `AGENTS.md` 复用平台原生能力：元数据生成 Lakeflow 声明式管道，CDC 合并使用 AUTO CDC 并按版本列排序；质量规则落成 expectations；表放在 Unity Catalog；部署使用 Asset Bundles / Jobs。按需接入 Auto Loader 或 Kafka bronze。不把 Hadoop 上的自研合并引擎搬到 Databricks。
+- [ ] Databricks 路径按 `AGENTS.md` 复用平台原生能力：元数据生成 Lakeflow 声明式管道，CDC 合并使用 AUTO CDC，并以 `SEQUENCE BY STRUCT(ver, binlog_type)` 排序（插入 1、更新 2、删除 3）。只按版本列排序无法区分同版本的更新和删除。删除墓碑保留期使用 `pipelines.cdc.tombstoneGCThresholdInSeconds`，必须覆盖允许的迟到和重放窗口。质量规则落成 expectations；表放在 Unity Catalog；部署使用 Asset Bundles / Jobs。按需接入 Auto Loader 或 Kafka bronze。不把 Hadoop 上的自研合并引擎搬到 Databricks。
 - [ ] Databricks 实时查询不另外部署引擎：Lakeflow streaming tables 消费 Kafka 或 Auto Loader，AUTO CDC 写入 silver，再用 Databricks SQL 和 materialized views 对外查询。
 - [ ] 用同一订单模型在 Hadoop 和真实 Databricks Free Edition 工作区各跑一次，保留执行记录、配置和差异报告。本地 Delta 通过不算工作区验收。
 
-**退出条件：** 不修改模型定义即可切换后端。逐键对账版本、状态、金额和每日指标，无未解释差异。
+**退出条件：** 不修改模型定义即可切换后端。逐键对账版本、状态、金额和每日指标，无未解释差异。同一主键先写入 v10 更新，再写入 v10 删除，随后在后续批次重放 v10 更新和 v9 更新；Hadoop 与 Databricks 的业务查询都必须保持该行不可见。
 
 ## 第三期：可运维
 
 - [ ] Hadoop 批处理层改用 Iceberg，以 `MERGE INTO` 和原子提交替换目录交换发布。在此之前，现有 `partition_publish` 恢复仍是中断发布的保障。
-- [ ] Hadoop 实时查询层改用 Apache Doris，按主键 / Unique Key 模型做 upsert。Iceberg 负责批处理层，Doris 负责实时查询。
+- [ ] Hadoop 实时查询层改用 Apache Doris。Unique Key 只定义主键，不能阻止旧事件覆盖新状态。沿用现有 Doris 实验：Sequence Column 为 `ver * 4 + 操作优先级`（插入 1、更新 2、删除 3），删除行保留为墓碑，业务查询通过视图过滤已删除行。Iceberg 负责批处理层，Doris 负责实时查询。
 - [ ] 移除已弃用的 Kudu/Impala 写入链路。不修复其跨批旧事件覆盖问题。
 - [ ] 模型版本、影响分析、隔离试运行、审批和回滚。
 - [ ] 从依赖图生成调度任务；补跑单表及受影响下游，避免重复发布。
 - [ ] Schema 变更检测、兼容性检查、历史迁移与回退。
 - [ ] 在干净 Linux 服务器完成安装、重启、备份恢复及故障演练，记录耗时和资源需求。
 
-**退出条件：** 新环境可按文档复现，值班人员能定位一次失败并按表恢复到已核对的结果。Hadoop 批处理表在 Iceberg 上可提交、可回滚，实时查询由 Doris 提供。
+**退出条件：** 新环境可按文档复现，值班人员能定位一次失败并按表恢复到已核对的结果。Hadoop 批处理表在 Iceberg 上可提交、可回滚，实时查询由 Doris 提供。同一主键先写入 v10 更新，再写入 v10 删除，随后在后续批次重放 v10 更新和 v9 更新；Iceberg 业务查询和 Doris 视图都必须保持该行不可见。
 
 ## 范围边界
 
