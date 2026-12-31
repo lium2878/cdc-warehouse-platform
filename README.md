@@ -1,5 +1,7 @@
 # CDC Warehouse Platform
 
+[Roadmap / 开发路线图](ROADMAP.md) · [项目进度](docs/project_progress_zh.md)
+
 Binlog-driven warehouse platform based on:
 
 ```text
