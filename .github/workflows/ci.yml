@@ -11,7 +11,8 @@ jobs:
   # Python tests
   # ------------------------------------------------------------------
   python-tests:
-    runs-on: ubuntu-latest
+    # ubuntu-latest is Ubuntu 26.04, which has no setup-python builds for 3.8 or 3.9.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ['3.8', '3.9', '3.10', '3.11']
@@ -51,7 +52,7 @@ jobs:
   # Java (SpringBoot) tests
   # ------------------------------------------------------------------
   java-compile:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: platform/springboot-admin
@@ -79,7 +80,7 @@ jobs:
   # Python syntax + import check (lint-light)
   # ------------------------------------------------------------------
   python-lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v4
@@ -121,7 +122,7 @@ jobs:
   # Shell + Docker Compose static checks
   # ------------------------------------------------------------------
   deploy-config-checks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v4

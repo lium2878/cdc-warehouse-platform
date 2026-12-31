@@ -13,7 +13,7 @@
 | MySQL CDC | Maxwell、Kafka、Spark Structured Streaming、Parquet、HDFS；已验证一致性快照期间并发写入与重复合并 | 位点模式需启用；表级最大事件时间不能证明所有 Kafka 分区无缺口 |
 | 离线数仓 | 原有 Hive 分层 SQL；SDK 支持 Parquet 和 Delta Lake | 本地开源 Delta 已验证，Databricks 工作区未验证 |
 | 元数据建模 | DIM、DWD、DWS、ADS 配置、质量检查、维表关联、字段血缘、依赖预览 | 仅当前快照关联；未替换生产每日 SQL，依赖图未自动发布 |
-| 实时数仓 | Kudu/Impala 原链路；Doris 订单实验、元数据建表、Routine Load 和管理页面 | 原 Kudu 写入跨批乱序会回退版本；Doris 可选，未切换默认链路 |
+| 实时数仓 | Kudu/Impala 原链路；Doris 订单实验、元数据建表、Routine Load 和管理页面 | Kudu/Impala 已弃用，跨批乱序回退版本的问题不修复；Doris 在第三期成为 Hadoop 实时查询层，当前实验代码未切换默认链路 |
 | 管理与部署 | Spring Boot、MySQL、异步任务与审计、Docker Compose、Linux systemd 脚本 | 尚未在干净 Linux 服务器完成部署及恢复演练 |
 
 ## 第一期：核心可信
@@ -33,28 +33,33 @@
 
 ## 第二期：两个后端，同一个模型
 
-- [ ] 将 Hadoop 文件系统依赖收进 `backends/hadoop`，核心只依赖明确的读写契约。
-- [ ] Databricks 后端接入 Unity Catalog、Delta、Jobs 和 `databricks.yml`；按需接入 Auto Loader。
+- [ ] 将 Hadoop 文件系统依赖收进 `backends/hadoop`，核心只依赖明确的读写契约。Hadoop 路径继续使用本仓库的墓碑合并引擎。
+- [ ] Databricks 路径按 `AGENTS.md` 复用平台原生能力：元数据生成 Lakeflow 声明式管道，CDC 合并使用 AUTO CDC，并以 `SEQUENCE BY STRUCT(ver, binlog_type)` 排序（插入 1、更新 2、删除 3）。只按版本列排序无法区分同版本的更新和删除。删除墓碑保留期使用 `pipelines.cdc.tombstoneGCThresholdInSeconds`，必须覆盖允许的迟到和重放窗口。质量规则落成 expectations；表放在 Unity Catalog；部署使用 Asset Bundles / Jobs。按需接入 Auto Loader 或 Kafka bronze。不把 Hadoop 上的自研合并引擎搬到 Databricks。
+- [ ] Databricks 实时查询不另外部署引擎：Lakeflow streaming tables 消费 Kafka 或 Auto Loader，AUTO CDC 写入 silver，再用 Databricks SQL 和 materialized views 对外查询。
 - [ ] 用同一订单模型在 Hadoop 和真实 Databricks Free Edition 工作区各跑一次，保留执行记录、配置和差异报告。本地 Delta 通过不算工作区验收。
 
-**退出条件：** 不修改模型定义即可切换后端。逐键对账版本、状态、金额和每日指标，无未解释差异。
+**退出条件：** 不修改模型定义即可切换后端。逐键对账版本、状态、金额和每日指标，无未解释差异。同一主键先写入 v10 更新，再写入 v10 删除，随后在后续批次重放 v10 更新和 v9 更新；Hadoop 与 Databricks 的业务查询都必须保持该行不可见。
 
 ## 第三期：可运维
 
+- [ ] Hadoop 批处理层改用 Iceberg，以 `MERGE INTO` 和原子提交替换目录交换发布。在此之前，现有 `partition_publish` 恢复仍是中断发布的保障。
+- [ ] Hadoop 实时查询层改用 Apache Doris。Unique Key 只定义主键，不能阻止旧事件覆盖新状态。沿用现有 Doris 实验：Sequence Column 为 `ver * 4 + 操作优先级`（插入 1、更新 2、删除 3），删除行保留为墓碑，业务查询通过视图过滤已删除行。Iceberg 负责批处理层，Doris 负责实时查询。
+- [ ] 移除已弃用的 Kudu/Impala 写入链路。不修复其跨批旧事件覆盖问题。
 - [ ] 模型版本、影响分析、隔离试运行、审批和回滚。
 - [ ] 从依赖图生成调度任务；补跑单表及受影响下游，避免重复发布。
 - [ ] Schema 变更检测、兼容性检查、历史迁移与回退。
 - [ ] 在干净 Linux 服务器完成安装、重启、备份恢复及故障演练，记录耗时和资源需求。
 
-**退出条件：** 新环境可按文档复现，值班人员能定位一次失败并按表恢复到已核对的结果。
+**退出条件：** 新环境可按文档复现，值班人员能定位一次失败并按表恢复到已核对的结果。Hadoop 批处理表在 Iceberg 上可提交、可回滚，实时查询由 Doris 提供。同一主键先写入 v10 更新，再写入 v10 删除，随后在后续批次重放 v10 更新和 v9 更新；Iceberg 业务查询和 Doris 视图都必须保持该行不可见。
 
 ## 范围边界
 
-核心：元数据、合并、模型、质量、血缘、订单验收。Spring Boot 和 Doris 为实验性模块。Kudu/Impala、FineBI、钉钉保留历史代码或说明，不属于受支持的核心链路。Iceberg、AI 建模、ML 和新增连接器暂缓，不作为前三期交付条件。
+核心：元数据、合并、模型、质量、血缘、订单验收。Spring Boot 仍为实验性模块。Doris 在第三期前保持实验状态，第三期成为 Hadoop 路径受支持的实时查询层。Kudu/Impala 已弃用并将移除，不修复其 stale-write 问题。FineBI、钉钉保留历史代码或说明，不属于受支持的核心链路。Iceberg 不再暂缓，作为第三期 Hadoop 表格式交付。ClickHouse 暂不纳入计划；若以后作为可选 sink，需先补一份比较 ClickHouse 与 Doris 如何处理 CDC 更新的 ADR。AI 建模、ML 和新增连接器暂缓，不作为前三期交付条件。
 
 ## 验收入口
 
 - [订单对账、Delta 和维度建模](examples/uk_orders/README.md)
+- [架构决策](docs/adr/)
 - [Doris 与 Kudu 对照实验](realtime/doris/README.md)
 - [部署与快照集成测试](README.md#snapshot-integration-test)
 - [历史进度与部署记录](docs/project_progress_zh.md)
