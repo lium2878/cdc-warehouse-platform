@@ -35,3 +35,14 @@ Single writer per table, local filesystem or HDFS only. No concurrent bootstrap,
 3. Before reading ODS, the writer rolls back `_pending_<run>`. Old versions are restored from `old_<date>`, including tombstones. A `new_<date>` marker means the partition did not exist before publication. Renaming the journal to `_committed_<run>` commits the batch; only cleanup remains. Unpublished staging directories are discarded.
 4. A single legacy `_previous_<date>_<run>` can restore a missing partition. Ambiguous backups require manual inspection. Do not delete hidden directories to bypass an error.
 5. Reconcile keys, versions, tombstones and amounts before resuming dependent jobs. Recovery does not automatically replay missed event days or rebuild downstream history.
+
+## HDFS SIGKILL acceptance
+
+Opt-in. Start the repo HDFS services, then run:
+
+```bash
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.hive.yml up -d hdfs-namenode hdfs-datanode
+RUN_HDFS_RECOVERY=1 python3 scripts/smoke_hdfs_publish_recovery.py
+```
+
+The script writes the UK order events to HDFS, builds an uninterrupted baseline, then SIGKILLs the merge process after `_pending` is created, midway through a multi-partition swap, after `_committed`, and during cleanup. It also runs recovery twice and SIGKILLs recovery itself before recovering again. Each case must match the baseline primary keys, versions, delete markers and amounts. `CDC_PUBLISH_KILL_AT` is only read when that environment variable is set. This suite is not in default CI because it needs Docker HDFS.

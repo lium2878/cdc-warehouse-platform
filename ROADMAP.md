@@ -24,7 +24,7 @@
 - [x] Parquet 单写者发布增加批次回滚和启动恢复；本地 Spark 验证跨分区中断、已提交清理和旧分区缺失时的迟到更新。
 - [x] Kafka 首次消费默认 earliest，保留已有 checkpoint。将 Spark 订单和恢复验收加入 CI 配置。
 - [x] 修正无新订单时的 DWT 日期；systemd 日任务按同一业务日依次运行合并、分层。
-- [ ] 在真实 HDFS 上强杀进程，验证恢复后主键、历史行、删除版本及金额；验证重复恢复和恢复过程再次中断。
+- [x] 在真实 HDFS 上强杀进程，验证恢复后主键、历史行、删除版本及金额；验证重复恢复和恢复过程再次中断。验收命令：`docker compose -f docker/docker-compose.yml -f docker/docker-compose.hive.yml up -d hdfs-namenode hdfs-datanode` 后运行 `python3 scripts/smoke_hdfs_publish_recovery.py`。环境：Docker Compose HDFS 3.3.6，1 个 NameNode、1 个 DataNode，宿主机 PySpark 3.5.10 与 JDK 8。结果：在 `_pending` 创建后、跨分区交换中途、`_committed` 之后、清理期间分别 SIGKILL，恢复并重跑后主键、历史行、删除版本和金额与未中断基线一致；连续恢复两次结果不变；恢复过程中再次 SIGKILL 后再次恢复，结果仍与基线一致。剩余限制：单写者、单 NameNode，未覆盖 HDFS HA、并发读写和真实断电；该验收依赖 Docker，未加入默认 CI。
 - [ ] 验证 Kafka 各分区进度、低频表和保留期缺口。固定业务时区并补跨日、夏令时测试。
 - [ ] 从源端到 ADS 保留 decimal 精度，制定旧 double 分区迁移和逐笔核对方案。
 - [ ] 用 JSON 模型替代生产硬编码分层 SQL，覆盖维表、历史更正与累计指标。并行对账后再切换。

@@ -257,7 +257,7 @@ mvn -f platform/springboot-admin/pom.xml test
 python3 scripts/validate_deployment_config.py
 ```
 
-Spark and Delta acceptance suites are opt-in locally. CI runs Spark order acceptance on Python 3.11. The default unit tests do not start Docker or validate a production cluster.
+Spark and Delta acceptance suites are opt-in locally. CI runs Spark order acceptance on Python 3.11. The default unit tests do not start Docker or validate a production cluster. HDFS SIGKILL recovery is a separate opt-in script: [Binlog merge](docs/binlog_merge.md#hdfs-sigkill-acceptance).
 
 - [Docker runbook](docs/docker_runbook.md) · [Deployment profiles](docs/deployment_profiles.md) · [Spring Boot and MySQL](docs/springboot_mysql.md)
 - [Architecture](docs/architecture.md) · [Binlog merge](docs/binlog_merge.md) · [Warehouse layers](docs/warehouse_layers.md) · [ADRs](docs/adr/)
