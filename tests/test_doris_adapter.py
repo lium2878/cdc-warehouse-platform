@@ -1,8 +1,12 @@
+import json
 import os
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from realtime.doris.adapter import DorisPlan, main, require_fe_address
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 VALID = ("trade.order_info", "lab", "kafka:9092")
@@ -41,7 +45,34 @@ class DorisAdapterInputTest(unittest.TestCase):
         plan = DorisPlan(*VALID)
         self.assertTrue(plan.statements)
         self.assertIn("CREATE TABLE `trade__order_info__state`", plan.statements[0])
+        self.assertIn("`pay_amount` DECIMAL(18,2)", plan.statements[0])
+        self.assertNotIn("`pay_amount` DOUBLE", plan.statements[0])
         self.assertEqual(require_fe_address("127.0.0.1", "19030"), ("127.0.0.1", 19030))
+
+    def test_keyword_source_table_is_accepted_and_quoted(self):
+        metadata = json.loads((ROOT / "metadata/tables/trade.order_info.json").read_text())
+        metadata["source_table"] = "order"
+        with patch("realtime.doris.adapter.load_table_metadata", return_value=metadata):
+            plan = DorisPlan("trade.order", "lab", database="select")
+        self.assertEqual(plan.view, "trade__order")
+        self.assertIn("CREATE TABLE `trade__order__state`", plan.statements[0])
+        self.assertIn("`pay_amount` DECIMAL(18,2)", plan.statements[0])
+        self.assertIn("CREATE VIEW `trade__order`", plan.statements[1])
+        self.assertIn("CREATE ROUTINE LOAD `load_trade__order`", plan.statements[2])
+        self.assertIn("src_table = 'order'", plan.statements[2])
+        cursor = MagicMock()
+        cursor.fetchall.side_effect = [[], []]
+        plan.apply(cursor)
+        executed = [call[0][0] for call in cursor.execute.call_args_list]
+        self.assertIn("CREATE DATABASE IF NOT EXISTS `select`", executed)
+        self.assertIn("USE `select`", executed)
+
+    def test_internal_field_conflict_is_rejected(self):
+        metadata = json.loads((ROOT / "metadata/tables/trade.order_info.json").read_text())
+        metadata["columns"].append({"name": "event_type", "type": "string"})
+        with patch("realtime.doris.adapter.load_table_metadata", return_value=metadata):
+            with self.assertRaisesRegex(ValueError, "reserved field"):
+                DorisPlan("trade.order_info", "lab")
 
     def test_rejects_invalid_table_names_before_ddl(self):
         overlong = "t" * 65
@@ -69,14 +100,8 @@ class DorisAdapterInputTest(unittest.TestCase):
             "1trade.order_info",
             "trade.1order",
             "trade.order_info. ",
-            "select.order_info",
-            "trade.select",
-            "table.order_info",
-            "trade.table",
             "information_schema.order_info",
-            "trade.mysql",
-            "src_db.order_info",
-            "trade.event_type",
+            "mysql.order_info",
             "trade__db.order_info",
             "trade.order__info",
             overlong + ".order_info",
@@ -90,7 +115,7 @@ class DorisAdapterInputTest(unittest.TestCase):
                 self._assert_plan_rejected(source, "lab")
 
         for database in ["", "cdc-realtime", "cdc.realtime", "cdc realtime",
-                         "`cdc_realtime`", "select", "information_schema",
+                         "`cdc_realtime`", "information_schema", "mysql",
                          "cdc_realtime;drop", "a" * 65, None]:
             with self.subTest(database=database):
                 self._assert_plan_rejected("trade.order_info", "lab", database=database)
@@ -168,7 +193,7 @@ class DorisAdapterInputTest(unittest.TestCase):
             (["adapter", "trade.order_info", "status"], {"DORIS_REPLICAS": "0"}),
             (["adapter", "trade.order_info", "status"], {"DORIS_REPLICAS": "-1"}),
             (["adapter", "trade.order_info", "apply"], {"DORIS_REPLICAS": "1.5"}),
-            (["adapter", "trade.order_info", "apply"], {"DORIS_DATABASE": "select"}),
+            (["adapter", "trade.order_info", "apply"], {"DORIS_DATABASE": "information_schema"}),
         ]
         for argv, env in cases:
             with self.subTest(argv=argv, env=env):

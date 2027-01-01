@@ -17,30 +17,18 @@ TYPES = {"int": "INT", "integer": "INT", "bigint": "BIGINT", "string": "STRING",
          "date": "DATE", "timestamp": "DATETIME", "datetime": "DATETIME"}
 RESERVED = {"src_db", "src_table", "event_type", "event_ts", "event_seq"}
 SYSTEM_SCHEMAS = {"information_schema", "mysql", "__internal_schema"}
-# Doris reserved keywords cannot be used unquoted; reject them even though DDL quotes identifiers.
-DORIS_RESERVED = frozenset("""
-account_lock account_unlock add admin all alter analyze and anti append as asc auto
-backend between bigint binary binlog by cancel case cast char character clean collate
-column constraint_light_change_process create cross cube current database databases
-decommission default delete desc describe disk distinct distributed distribution div
-double drop dropp dump duplicate else enter except execute exists explain export
-extended extract false float follower following for force foreign from frontend full
-functions grant grants group having hll if in index infile inner insert install int
-integer intermediate intersect interval into is join key keys kill largeint lateral
-left like limit list load low_priority match maxvalue minus natural not null observer
-on or order outer outfile overwrite partition play preceding prepare primary procedure
-range read real rebalance references regexp release rename repair replica revoke right
-role roles row rows schemas select semi set sets show signed smallint sql_block_rule
-superuser switch sync system table tablesample tablet tablets terminated then tinyint
-to trash trim true type_cast unbounded uninstall union unique unsigned update use
-using values when where whitelist with workload write xor
-""".split())
 
 
 def _identifier(name):
-    return (isinstance(name, str) and 1 <= len(name) <= IDENT_MAX and re.fullmatch(IDENT, name)
-            and name.lower() not in DORIS_RESERVED and name.lower() not in RESERVED
-            and name.lower() not in SYSTEM_SCHEMAS)
+    return isinstance(name, str) and 1 <= len(name) <= IDENT_MAX and re.fullmatch(IDENT, name)
+
+
+def _database_name(name):
+    return _identifier(name) and name.lower() not in SYSTEM_SCHEMAS
+
+
+def quote_ident(name):
+    return "`" + name.replace("`", "``") + "`"
 
 
 def _require_brokers(brokers):
@@ -68,9 +56,9 @@ class DorisPlan:
         if not isinstance(source, str) or source.count(".") != 1 or "__" in source:
             raise ValueError("expected database.table without double underscores")
         db, table = source.split(".")
-        if not _identifier(db) or not _identifier(table):
+        if not _database_name(db) or not _identifier(table):
             raise ValueError("expected database.table without double underscores")
-        if not _identifier(database) or not isinstance(topic, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,249}", topic):
+        if not _database_name(database) or not isinstance(topic, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,249}", topic):
             raise ValueError("invalid target database or topic")
         _require_brokers(brokers)
         if type(replicas) is not int or not 1 <= replicas <= 32767:
@@ -96,17 +84,17 @@ class DorisPlan:
         self.state = self.view + "__state"
         self.job = "load_" + self.view
         self.names = keys + [c for c in fields if c not in keys]
-        columns = ", ".join(f"`{c}`" for c in self.names)
-        pk = ", ".join(f"`{k}`" for k in keys)
+        columns = ", ".join(quote_ident(c) for c in self.names)
+        pk = ", ".join(quote_ident(k) for k in keys)
         definitions = ",\n  ".join(
-            f"`{c}` {TYPES[fields[c]]}" + (" NOT NULL" if c in keys or c == version else "")
+            f"{quote_ident(c)} {TYPES[fields[c]]}" + (" NOT NULL" if c in keys or c == version else "")
             for c in self.names)
         paths = json.dumps(["$.database", "$.table", "$.type", "$.ts"] + ["$.data." + c for c in self.names])
-        view = f"""CREATE VIEW `{self.view}` AS SELECT {columns}, event_ts
-FROM `{self.state}` WHERE event_type <> 'delete'"""
-        job = f"""CREATE ROUTINE LOAD {self.job} ON `{self.state}`
+        view = f"""CREATE VIEW {quote_ident(self.view)} AS SELECT {columns}, event_ts
+FROM {quote_ident(self.state)} WHERE event_type <> 'delete'"""
+        job = f"""CREATE ROUTINE LOAD {quote_ident(self.job)} ON {quote_ident(self.state)}
 COLUMNS (src_db, src_table, event_type, event_ts, {columns},
-  event_seq = CAST(`{version}` AS BIGINT) * 4 +
+  event_seq = CAST({quote_ident(version)} AS BIGINT) * 4 +
     CASE event_type WHEN 'delete' THEN 3 WHEN 'update' THEN 2
       WHEN 'insert' THEN 1 WHEN 'bootstrap-insert' THEN 1 ELSE NULL END),
 PRECEDING FILTER src_db = '{db}' AND src_table = '{table}'
@@ -114,7 +102,7 @@ PROPERTIES ("format"="json", "jsonpaths"='{paths}', "max_batch_interval"="5",
             "max_error_number"="0", "strict_mode"="true")
 FROM KAFKA ("kafka_broker_list"="{brokers}", "kafka_topic"="{topic}",
             "property.kafka_default_offsets"="OFFSET_BEGINNING")"""
-        ddl = f"""CREATE TABLE `{self.state}` (
+        ddl = f"""CREATE TABLE {quote_ident(self.state)} (
   {definitions},
   event_ts BIGINT NOT NULL, event_type VARCHAR(32) NOT NULL, event_seq BIGINT NOT NULL
 ) UNIQUE KEY({pk})
@@ -133,12 +121,12 @@ PROPERTIES ("replication_num"="{replicas}", "enable_unique_key_merge_on_write"="
         return jobs[0] if jobs else None
 
     def apply(self, cursor):
-        cursor.execute(f"CREATE DATABASE IF NOT EXISTS `{self.database}`")
-        cursor.execute(f"USE `{self.database}`")
+        cursor.execute(f"CREATE DATABASE IF NOT EXISTS {quote_ident(self.database)}")
+        cursor.execute(f"USE {quote_ident(self.database)}")
         cursor.execute("SHOW TABLES")
         tables = {next(iter(row.values())) for row in cursor.fetchall()}
         if self.state in tables:
-            cursor.execute(f"SHOW CREATE TABLE `{self.state}`")
+            cursor.execute(f"SHOW CREATE TABLE {quote_ident(self.state)}")
             if "cdc:" + self.signature not in str(cursor.fetchone()):
                 raise ValueError("existing state has a different plan; migrate explicitly")
         elif self.view in tables:
@@ -151,11 +139,11 @@ PROPERTIES ("replication_num"="{replicas}", "enable_unique_key_merge_on_write"="
             cursor.execute(self.statements[2])
 
     def status(self, cursor):
-        cursor.execute(f"USE `{self.database}`")
+        cursor.execute(f"USE {quote_ident(self.database)}")
         job = self.current_job(cursor) or {}
         stats = json.loads(job.get("Statistic") or "{}")
-        columns = ", ".join(f"`{name}`" for name in self.names)
-        cursor.execute(f"SELECT {columns}, event_ts FROM `{self.view}` ORDER BY event_ts DESC LIMIT 10")
+        columns = ", ".join(quote_ident(name) for name in self.names)
+        cursor.execute(f"SELECT {columns}, event_ts FROM {quote_ident(self.view)} ORDER BY event_ts DESC LIMIT 10")
         rows = list(cursor.fetchall())
         while rows and len(json.dumps(rows, default=str)) > 12000:
             rows.pop()
@@ -173,7 +161,8 @@ def main():
     plan = DorisPlan(args.source, os.getenv("DORIS_TOPIC", ""), os.getenv("DORIS_BROKERS", "kafka:9092"),
                      os.getenv("DORIS_DATABASE", "cdc_realtime"), int(os.getenv("DORIS_REPLICAS", "1")))
     if args.mode == "preview":
-        print(";\n".join([f"CREATE DATABASE IF NOT EXISTS `{plan.database}`", f"USE `{plan.database}`"] + plan.statements) + ";")
+        print(";\n".join([f"CREATE DATABASE IF NOT EXISTS {quote_ident(plan.database)}",
+                          f"USE {quote_ident(plan.database)}"] + plan.statements) + ";")
         return
     host, port = require_fe_address(os.getenv("DORIS_HOST", "127.0.0.1"), os.getenv("DORIS_PORT", "19030"))
     import pymysql
