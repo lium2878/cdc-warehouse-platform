@@ -72,16 +72,38 @@ def live_partition_bounds(bootstrap_servers: str, topic: str) -> dict[int, dict[
         consumer.close()
 
 
-def partition_snapshot(checkpoint: str, bootstrap_servers: str, topic: str, bounds_reader=None) -> list[dict]:
+def partition_snapshot(checkpoint: str, bootstrap_servers: str, topic: str, bounds_reader=None,
+                       targets: dict[int, int] | None = None) -> list[dict]:
     committed = latest_committed_offsets(checkpoint, topic)
     bounds = (bounds_reader or live_partition_bounds)(bootstrap_servers, topic)
+    if committed is not None and set(committed) != set(bounds):
+        raise RuntimeError(
+            f"Kafka partition set mismatch on {topic}: checkpoint {sorted(committed)} broker {sorted(bounds)}"
+        )
+    if targets is not None and set(targets) != set(bounds):
+        raise RuntimeError(
+            f"Kafka partition set changed on {topic}: frozen {sorted(targets)} broker {sorted(bounds)}"
+        )
     rows = []
     for partition, bound in sorted(bounds.items()):
+        committed_offset = None if committed is None else committed.get(partition)
+        if committed_offset is not None and committed_offset > bound["end"]:
+            raise RuntimeError(
+                f"Kafka log truncated on {topic} partition {partition}: "
+                f"committed {committed_offset} > end {bound['end']}"
+            )
+        target = bound["end"] if targets is None else targets[partition]
+        if target > bound["end"]:
+            raise RuntimeError(
+                f"Kafka log truncated on {topic} partition {partition}: "
+                f"frozen end {target} > current end {bound['end']}"
+            )
         rows.append({
             "partition": partition,
-            "committed": None if committed is None else committed.get(partition),
+            "committed": committed_offset,
             "earliest": bound["earliest"],
             "end": bound["end"],
+            "target": target,
         })
     return rows
 

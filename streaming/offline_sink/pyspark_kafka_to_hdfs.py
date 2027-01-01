@@ -81,6 +81,8 @@ def run_local_file_batch(
     from pyspark.sql.functions import col, from_json
     from warehouse.spark_runtime.maxwell_schema import maxwell_schema
 
+    from warehouse.business_time import bind_lake_timezone
+    bind_lake_timezone(output_root)
     owned = spark is None
     spark = spark or create_spark("cdc-offline-local-file", master)
     try:
@@ -146,6 +148,8 @@ def run_kafka_stream(
     from pyspark.sql.functions import col, current_timestamp, from_json, size
     from warehouse.spark_runtime.maxwell_schema import maxwell_schema
 
+    from warehouse.business_time import bind_lake_timezone
+    bind_lake_timezone(output_root)
     spark = create_spark("cdc-offline-kafka-stream", master)
     from warehouse.kafka_offsets import latest_committed_offsets, partition_snapshot, require_no_retention_gap
     if latest_committed_offsets(checkpoint, topic) is not None:

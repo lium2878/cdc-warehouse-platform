@@ -6,7 +6,7 @@ from uuid import uuid4
 from pathlib import Path
 
 from warehouse.business_time import day_is_closed
-from warehouse.kafka_offsets import partition_snapshot, require_no_retention_gap
+from warehouse.kafka_offsets import live_partition_bounds, partition_snapshot, require_no_retention_gap
 from warehouse.storage.hdfs_web import HdfsPath, WebHdfsLake, is_hdfs_root
 
 
@@ -66,11 +66,10 @@ def decide_day(biz_dt: str, rows: list[dict], now_ts: int, close_delay_seconds: 
     for row in rows:
         if row["committed"] is None:
             return False, f"partition {row['partition']} missing from checkpoint"
-        if row["committed"] > row["end"]:
-            return False, f"partition {row['partition']} committed {row['committed']} > end {row['end']}"
-        if row["committed"] < row["end"]:
+        target = row.get("target", row["end"])
+        if row["committed"] < target:
             return False, (
-                f"partition {row['partition']} committed {row['committed']} < end {row['end']}"
+                f"partition {row['partition']} committed {row['committed']} < target {target}"
             )
     if not day_is_closed(biz_dt, now_ts, close_delay_seconds):
         return False, f"business day {biz_dt} is not closed"
@@ -90,16 +89,28 @@ def can_merge(
     bootstrap_servers: str | None = None,
     topic: str | None = None,
     bounds_reader=None,
+    targets: dict[int, int] | None = None,
+    wait_seconds: int = 0,
 ) -> tuple[bool, str]:
     if not after_day:
         return False, "business day is required"
     if not checkpoint or not bootstrap_servers or not topic:
         return False, "Kafka checkpoint, bootstrap servers and topic are required"
-    rows = partition_snapshot(checkpoint, bootstrap_servers, topic, bounds_reader=bounds_reader)
-    require_no_retention_gap(rows, topic)
-    if require_committed:
-        payload = read_progress(progress_root, database, table)
-        if not payload or payload.get("source") != "parquet":
-            return False, "waiting for committed Parquet progress"
-    current_ts = int(now_ts if now_ts is not None else time.time())
-    return decide_day(after_day, rows, current_ts, max_delay_seconds)
+    if targets is None:
+        frozen = (bounds_reader or live_partition_bounds)(bootstrap_servers, topic)
+        targets = {partition: bound["end"] for partition, bound in frozen.items()}
+    deadline = time.time() + max(0, int(wait_seconds))
+    while True:
+        rows = partition_snapshot(
+            checkpoint, bootstrap_servers, topic, bounds_reader=bounds_reader, targets=targets
+        )
+        require_no_retention_gap(rows, topic)
+        if require_committed:
+            payload = read_progress(progress_root, database, table)
+            if not payload or payload.get("source") != "parquet":
+                return False, "waiting for committed Parquet progress"
+        current_ts = int(now_ts if now_ts is not None else time.time())
+        allowed, reason = decide_day(after_day, rows, current_ts, max_delay_seconds)
+        if allowed or " < target " not in reason or time.time() >= deadline:
+            return allowed, reason
+        time.sleep(1)

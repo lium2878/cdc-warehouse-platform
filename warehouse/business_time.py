@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 from datetime import date, datetime, timedelta
 
 try:
@@ -42,6 +43,53 @@ def day_close_epoch(day: str) -> int:
 
 def day_is_closed(day: str, now_ts: int, close_delay_seconds: int) -> bool:
     return int(now_ts) >= day_close_epoch(day) + int(close_delay_seconds)
+
+
+TIMEZONE_MARKER = "_business_timezone"
+
+
+def bind_lake_timezone(lake_root) -> str:
+    """Refuse to mix business time zones in one lake.
+
+    A lake that already has binlog partitions must carry `_business_timezone`.
+    An empty lake records the configured zone before the first write.
+    """
+    from warehouse.storage.hdfs_web import HdfsPath, WebHdfsLake, is_hdfs_root
+
+    zone = business_timezone_name()
+    message = (
+        f"lake timezone mismatch or missing marker for {lake_root}. "
+        f"Configured BUSINESS_TIMEZONE is {zone}. "
+        "Keep writing with the zone already used by existing partitions, or rebuild those partitions "
+        "and write _business_timezone before ingesting again."
+    )
+    if is_hdfs_root(str(lake_root)):
+        lake = WebHdfsLake(str(lake_root))
+        marker = HdfsPath(str(lake_root).rstrip("/")) / TIMEZONE_MARKER
+        recorded = lake.read_text(marker).strip()
+        if recorded:
+            if recorded != zone:
+                raise RuntimeError(message + f" Lake marker is {recorded}.")
+            return zone
+        binlog = HdfsPath(str(lake_root).rstrip("/")) / "ods_binlog"
+        if lake.exists(binlog):
+            raise RuntimeError(message)
+        lake.write_text(marker, zone)
+        return zone
+
+    root = Path(lake_root)
+    marker = root / TIMEZONE_MARKER
+    if marker.exists():
+        recorded = marker.read_text(encoding="utf-8").strip()
+        if recorded != zone:
+            raise RuntimeError(message + f" Lake marker is {recorded}.")
+        return zone
+    binlog = root / "ods_binlog"
+    if binlog.exists() and any(binlog.iterdir()):
+        raise RuntimeError(message)
+    root.mkdir(parents=True, exist_ok=True)
+    marker.write_text(zone, encoding="utf-8")
+    return zone
 
 
 def previous_business_day(now_ts: int | None = None) -> str:

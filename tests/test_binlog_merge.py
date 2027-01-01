@@ -40,6 +40,8 @@ class BinlogMergeTest(unittest.TestCase):
             })
             metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
 
+            (root / "lake").mkdir()
+            (root / "lake/_business_timezone").write_text("Europe/London", encoding="utf-8")
             binlog_dir = root / "lake/ods_binlog/db=basiccomment/table=avatar_commentbatchsource/dt=2026-07-06"
             binlog_file = binlog_dir / "part-00000.parquet"
             write_binlog_parquet(binlog_file, [event_to_binlog_row({
@@ -67,10 +69,6 @@ class BinlogMergeTest(unittest.TestCase):
                 run_daily_merge(*args, source="bad.source")
             with patch("scripts.spark_sql_ods_merge_daily.run_pyspark_merge") as merge:
                 source = metadata_path.stem
-                with self.assertRaisesRegex(RuntimeError, "blocked"):
-                    run_daily_merge(*args, source=source)
-                merge.assert_not_called()
-                write_progress(root / "progress", "basiccomment", "avatar_commentbatchsource", 100, "2026-07-07")
                 checkpoint = root / "checkpoint"
                 (checkpoint / "commits").mkdir(parents=True)
                 (checkpoint / "offsets").mkdir()
@@ -80,7 +78,16 @@ class BinlogMergeTest(unittest.TestCase):
                     "SPARK_STREAMING_CHECKPOINT": str(checkpoint),
                     "KAFKA_BOOTSTRAP_SERVERS": "unused",
                     "KAFKA_TOPIC": "cdc.incremental.binlog",
+                    "BUSINESS_TIMEZONE": "Europe/London",
                 }
+                with patch.dict("os.environ", env), patch(
+                    "warehouse.kafka_offsets.live_partition_bounds",
+                    lambda *_: {0: {"earliest": 0, "end": 1}},
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "blocked"):
+                        run_daily_merge(*args, source=source)
+                merge.assert_not_called()
+                write_progress(root / "progress", "basiccomment", "avatar_commentbatchsource", 100, "2026-07-07")
                 bounds = {"cdc.incremental.binlog": None}
                 def fake_bounds(servers, topic):
                     return {0: {"earliest": 0, "end": 1}}
@@ -89,6 +96,47 @@ class BinlogMergeTest(unittest.TestCase):
                 self.assertEqual(len(messages), 1)
                 merge.assert_called_once_with(str(metadata_path), str(root / "lake"), "2026-07-06",
                                               audit_root="data/ops/merge_audit", backup_root=None)
+
+    def test_missing_second_table_input_publishes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            metadata_root = root / "metadata"
+            metadata_root.mkdir()
+            for name, database, table in (
+                ("a.orders.json", "a", "orders"),
+                ("b.orders.json", "b", "orders"),
+            ):
+                metadata = dict(METADATA)
+                metadata.update({"source_database": database, "source_table": table, "partition_column": "ctime"})
+                (metadata_root / name).write_text(json.dumps(metadata), encoding="utf-8")
+            (root / "lake").mkdir()
+            (root / "lake/_business_timezone").write_text("Europe/London", encoding="utf-8")
+            binlog = root / "lake/ods_binlog/db=a/table=orders/dt=2026-07-06"
+            write_binlog_parquet(binlog / "part-00000.parquet", [event_to_binlog_row({
+                "database": "a", "table": "orders", "type": "insert", "ts": 100, "xid": 1,
+                "data": {"id": 1, "batchnumber": "B1", "batchtype": "normal",
+                         "ctime": "2026-07-06 09:00:00", "utime": "2026-07-06 09:00:00", "ver": 1},
+            })])
+            write_progress(root / "progress", "a", "orders", 100, "2026-07-06")
+            write_progress(root / "progress", "b", "orders", 100, "2026-07-06")
+            checkpoint = root / "checkpoint"
+            (checkpoint / "commits").mkdir(parents=True)
+            (checkpoint / "offsets").mkdir()
+            (checkpoint / "commits" / "1").write_text("v1\n")
+            (checkpoint / "offsets" / "1").write_text('v1\n{}\n{"cdc.incremental.binlog":{"0":1}}\n')
+            env = {
+                "SPARK_STREAMING_CHECKPOINT": str(checkpoint),
+                "KAFKA_BOOTSTRAP_SERVERS": "unused",
+                "KAFKA_TOPIC": "cdc.incremental.binlog",
+                "BUSINESS_TIMEZONE": "Europe/London",
+            }
+            with patch.dict("os.environ", env), patch(
+                "warehouse.kafka_offsets.live_partition_bounds",
+                lambda *_: {0: {"earliest": 0, "end": 1}},
+            ), patch("scripts.spark_sql_ods_merge_daily.run_pyspark_merge") as merge:
+                with self.assertRaisesRegex(RuntimeError, "missing binlog input"):
+                    run_daily_merge(metadata_root, root / "lake", "2026-07-06", root / "progress", 0)
+                merge.assert_not_called()
 
 
 if __name__ == "__main__":

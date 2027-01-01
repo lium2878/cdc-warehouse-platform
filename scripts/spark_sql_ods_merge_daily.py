@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from warehouse.storage.hdfs_web import WebHdfsLake, is_hdfs_root
-from warehouse.jobs.delay_gate import can_merge
+from warehouse.jobs.delay_gate import can_merge, read_progress
 from warehouse.jobs.pyspark_ods_merge import run_pyspark_merge
 from warehouse.metadata_loader import load_table_metadata
 
@@ -51,35 +51,6 @@ def binlog_partitions(metadata_path: Path, lake_root: str | Path) -> list[str]:
     ]
 
 
-def run_one_merge(
-    metadata_path: Path,
-    lake_root: str | Path,
-    process_dt: str,
-    progress_root: str | Path,
-    max_delay_seconds: int,
-    audit_root: str | None = "data/ops/merge_audit",
-    backup_root: str | None = None,
-) -> str:
-    metadata = load_table_metadata(metadata_path)
-    import os
-    allowed, reason = can_merge(
-        progress_root,
-        metadata["source_database"],
-        metadata["source_table"],
-        max_delay_seconds,
-        require_committed=True,
-        after_day=process_dt,
-        checkpoint=os.environ.get("SPARK_STREAMING_CHECKPOINT"),
-        bootstrap_servers=os.environ.get("KAFKA_BOOTSTRAP_SERVERS"),
-        topic=os.environ.get("KAFKA_TOPIC", "cdc.incremental.binlog"),
-    )
-    if not allowed:
-        raise RuntimeError(f"delay gate blocked {metadata['source_database']}.{metadata['source_table']}: {reason}")
-    result = run_pyspark_merge(str(metadata_path), str(lake_root), process_dt,
-                               audit_root=audit_root, backup_root=backup_root)
-    return f"pyspark:{result}"
-
-
 def run_daily_merge(
     metadata_root: Path,
     lake_root: str | Path,
@@ -96,13 +67,57 @@ def run_daily_merge(
         paths = [p for p in paths if p.stem == source]
         if not paths:
             raise ValueError(f"unknown merge source: {source}")
-    for metadata_path in paths:
+    import os
+    from warehouse.kafka_offsets import live_partition_bounds
+
+    checkpoint = os.environ.get("SPARK_STREAMING_CHECKPOINT")
+    bootstrap = os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
+    topic = os.environ.get("KAFKA_TOPIC", "cdc.incremental.binlog")
+    wait_seconds = int(os.environ.get("DELAY_GATE_WAIT_SECONDS", "0"))
+    if not checkpoint or not bootstrap:
+        raise RuntimeError("Kafka checkpoint and bootstrap servers are required before any table merge")
+    from warehouse.business_time import bind_lake_timezone
+    bind_lake_timezone(lake_root)
+    frozen = {
+        partition: bound["end"]
+        for partition, bound in live_partition_bounds(bootstrap, topic).items()
+    }
+    planned = []
+    for index, metadata_path in enumerate(paths):
+        metadata = load_table_metadata(metadata_path)
         available_dt = set(binlog_partitions(metadata_path, lake_root))
-        if biz_dt not in available_dt:
-            messages.append(f"{metadata_path.name} dt={biz_dt} skipped:no_binlog_partition")
+        has_day = biz_dt in available_dt
+        allowed, reason = can_merge(
+            progress_root,
+            metadata["source_database"],
+            metadata["source_table"],
+            max_delay_seconds,
+            require_committed=has_day,
+            after_day=biz_dt,
+            checkpoint=checkpoint,
+            bootstrap_servers=bootstrap,
+            topic=topic,
+            targets=frozen,
+            wait_seconds=wait_seconds if index == 0 else 0,
+        )
+        if not allowed:
+            raise RuntimeError(
+                f"delay gate blocked {metadata['source_database']}.{metadata['source_table']}: {reason}"
+            )
+        if not has_day:
+            progress = read_progress(progress_root, metadata["source_database"], metadata["source_table"])
+            if progress and progress.get("partition_dt") == biz_dt:
+                raise RuntimeError(
+                    f"missing binlog input for {metadata['source_database']}.{metadata['source_table']} dt={biz_dt}"
+                )
+        planned.append((metadata_path, "merge" if has_day else "skipped:proven_zero_change"))
+    for metadata_path, action in planned:
+        if action != "merge":
+            messages.append(f"{metadata_path.name} dt={biz_dt} {action}")
             continue
-        result = run_one_merge(metadata_path, lake_root, biz_dt, progress_root, max_delay_seconds, audit_root, backup_root)
-        messages.append(f"{metadata_path.name} dt={biz_dt} {result}")
+        result = run_pyspark_merge(str(metadata_path), str(lake_root), biz_dt,
+                                   audit_root=audit_root, backup_root=backup_root)
+        messages.append(f"{metadata_path.name} dt={biz_dt} pyspark:{result}")
     return messages
 
 

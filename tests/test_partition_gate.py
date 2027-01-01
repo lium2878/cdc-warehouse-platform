@@ -20,6 +20,27 @@ def epoch(text, zone="Europe/London"):
     return int(datetime.fromisoformat(text).replace(tzinfo=ZoneInfo(zone)).timestamp())
 
 
+class LakeTimezoneTest(unittest.TestCase):
+    def test_existing_partitions_without_marker_are_refused(self):
+        from warehouse.business_time import bind_lake_timezone
+        with tempfile.TemporaryDirectory() as tmp:
+            lake = Path(tmp) / "lake"
+            (lake / "ods_binlog" / "db=trade").mkdir(parents=True)
+            with patch.dict(os.environ, {"BUSINESS_TIMEZONE": "Europe/London"}):
+                with self.assertRaisesRegex(RuntimeError, "timezone mismatch or missing marker"):
+                    bind_lake_timezone(lake)
+
+    def test_marker_mismatch_is_refused(self):
+        from warehouse.business_time import bind_lake_timezone
+        with tempfile.TemporaryDirectory() as tmp:
+            lake = Path(tmp) / "lake"
+            lake.mkdir()
+            (lake / "_business_timezone").write_text("Asia/Shanghai", encoding="utf-8")
+            with patch.dict(os.environ, {"BUSINESS_TIMEZONE": "Europe/London"}):
+                with self.assertRaisesRegex(RuntimeError, "Lake marker is Asia/Shanghai"):
+                    bind_lake_timezone(lake)
+
+
 class KafkaGateGuardTest(unittest.TestCase):
     def test_script_exits_before_kafka_when_not_enabled(self):
         env = os.environ.copy()
@@ -75,13 +96,43 @@ class PartitionGateTest(unittest.TestCase):
         ]
         allowed, reason = decide_day("2026-07-01", rows, day_close_epoch("2026-07-01") + 10, 0)
         self.assertFalse(allowed)
-        self.assertIn("partition 1 committed 1 < end 3", reason)
+        self.assertIn("partition 1 committed 1 < target 3", reason)
 
     def test_open_business_day_stays_blocked_even_when_caught_up(self):
         rows = [{"partition": 0, "committed": 2, "earliest": 0, "end": 2}]
         allowed, reason = decide_day("2026-07-01", rows, day_close_epoch("2026-07-01") - 1, 0)
         self.assertFalse(allowed)
         self.assertIn("not closed", reason)
+
+    def test_later_writes_do_not_move_the_frozen_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "checkpoint"
+            (checkpoint / "commits").mkdir(parents=True)
+            (checkpoint / "offsets").mkdir()
+            (checkpoint / "commits" / "1").write_text("v1\n")
+            (checkpoint / "offsets" / "1").write_text('v1\n{}\n{"cdc":{"0":2}}\n')
+            bounds = lambda *_: {0: {"earliest": 0, "end": 4}}
+            allowed, reason = can_merge(
+                tmp, "db", "tbl", 0, day_close_epoch("2026-07-01") + 1,
+                after_day="2026-07-01", checkpoint=str(checkpoint),
+                bootstrap_servers="unused", topic="cdc", bounds_reader=bounds, targets={0: 2},
+            )
+            self.assertTrue(allowed, reason)
+
+    def test_checkpoint_partition_missing_from_broker_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "checkpoint"
+            (checkpoint / "commits").mkdir(parents=True)
+            (checkpoint / "offsets").mkdir()
+            (checkpoint / "commits" / "1").write_text("v1\n")
+            (checkpoint / "offsets" / "1").write_text('v1\n{}\n{"cdc":{"0":1,"1":0}}\n')
+            bounds = lambda *_: {0: {"earliest": 0, "end": 1}}
+            with self.assertRaisesRegex(RuntimeError, "partition set mismatch"):
+                can_merge(
+                    tmp, "db", "tbl", 0, day_close_epoch("2026-07-01") + 1,
+                    after_day="2026-07-01", checkpoint=str(checkpoint),
+                    bootstrap_servers="unused", topic="cdc", bounds_reader=bounds, targets={0: 1},
+                )
 
     def test_retention_gap_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

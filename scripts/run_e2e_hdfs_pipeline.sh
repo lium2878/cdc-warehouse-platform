@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-biz_dt="${1:-${BIZ_DT:-$(python3 -c 'from datetime import date,timedelta; print((date.today()-timedelta(days=1)).isoformat())')}}"
+biz_dt="${1:-${BIZ_DT:-$(python3 -c 'from warehouse.business_time import previous_business_day; print(previous_business_day())')}}"
 lake_root="${LAKE_ROOT:-hdfs://localhost:8020/warehouse}"
 compose_file="docker/docker-compose.yml"
 hive_compose_file="docker/docker-compose.hive.yml"
@@ -11,6 +11,10 @@ test_id="${TEST_ID:-$(python3 -c 'import time; print(91000000 + int(time.time())
 batch_no="E2E${biz_dt//-/}${test_id}"
 ops_log="data/ops/e2e_hdfs_pipeline.log"
 export SPARK_STREAMING_CHECKPOINT="${SPARK_STREAMING_CHECKPOINT:-hdfs://hdfs-namenode:8020/warehouse/checkpoints/offline_sink}"
+export KAFKA_BOOTSTRAP_SERVERS="${KAFKA_BOOTSTRAP_SERVERS:-localhost:19092}"
+export KAFKA_TOPIC="${KAFKA_TOPIC:-cdc.incremental.binlog}"
+export BUSINESS_TIMEZONE="${BUSINESS_TIMEZONE:-Europe/London}"
+export WEBHDFS_ENDPOINT="${WEBHDFS_ENDPOINT:-http://localhost:9870}"
 export SPARK_BAD_RECORDS_PATH="${SPARK_BAD_RECORDS_PATH:-}"
 mysql_container="${MYSQL_CONTAINER:-cdc-warehouse-mysql}"
 kafka_container="${KAFKA_CONTAINER:-cdc-warehouse-kafka}"

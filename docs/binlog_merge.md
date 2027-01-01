@@ -38,7 +38,11 @@ Single writer per table, local filesystem or HDFS only. No concurrent bootstrap,
 
 ## Kafka partition gate
 
-Committed offsets come from the Spark sink checkpoint. Earliest and end offsets come from Kafka. A business day is complete only when every topic partition is caught up and the day has closed in the configured business time zone. The default zone is `Europe/London`. Set `BUSINESS_TIMEZONE` when an existing lake was partitioned in another zone.
+Committed offsets come from the Spark sink checkpoint. Earliest and end offsets come from Kafka. At the start of the daily job the broker end offset of every partition is frozen once. The job waits, up to `DELAY_GATE_WAIT_SECONDS`, until each committed offset is at least that frozen target. Later writes do not move the target. A committed offset below the earliest retained offset, a committed offset above the current end offset, or any partition-set mismatch fails immediately.
+
+A table with no binlog partition for the day is a confirmed zero-change day only after that Kafka precheck succeeds and the table's progress does not already claim that day. If progress claims the day but the partition is missing, the job fails before any table is published.
+
+The default business zone is `Europe/London`. The lake records that zone in `_business_timezone`. An existing lake partitioned in `Asia/Shanghai` must keep `BUSINESS_TIMEZONE=Asia/Shanghai` and write that marker before the next ingest. To move to London, rebuild the binlog and ODS partitions, then write `_business_timezone` with `Europe/London`. A missing or different marker is refused, so an upgrade cannot mix zones.
 
 Opt-in Kafka acceptance:
 

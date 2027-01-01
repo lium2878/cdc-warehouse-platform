@@ -117,13 +117,30 @@ def main():
 
         write_progress(progress, "trade", "order_info", EVENT_TS, BIZ_DT, caught)
         closed = day_close_epoch(BIZ_DT) + 1
+        from warehouse.kafka_offsets import live_partition_bounds
+        frozen = {partition: bound["end"] for partition, bound in live_partition_bounds(BOOTSTRAP, topic).items()}
+        print("frozen_targets", json.dumps(frozen), flush=True)
         allowed, reason = can_merge(
             progress, "trade", "order_info", 0, closed, require_committed=True, after_day=BIZ_DT,
-            checkpoint=str(checkpoint), bootstrap_servers=BOOTSTRAP, topic=topic,
+            checkpoint=str(checkpoint), bootstrap_servers=BOOTSTRAP, topic=topic, targets=frozen,
         )
         if not allowed:
             raise SystemExit(f"closed caught-up day was blocked: {reason}")
         print("PASS quiet_partition_closed_day", reason, flush=True)
+
+        produce(topic, 0, event(3))
+        query.processAllAvailable()
+        wait_caught_up(checkpoint, topic)
+        later = live_partition_bounds(BOOTSTRAP, topic)
+        if later[0]["end"] <= frozen[0]:
+            raise SystemExit(f"continuous write did not advance the live end: {later}")
+        allowed, reason = can_merge(
+            progress, "trade", "order_info", 0, closed, require_committed=True, after_day=BIZ_DT,
+            checkpoint=str(checkpoint), bootstrap_servers=BOOTSTRAP, topic=topic, targets=frozen,
+        )
+        if not allowed:
+            raise SystemExit(f"later writes moved the frozen target: {reason}")
+        print("PASS continuous_write_keeps_frozen_target", json.dumps(later), flush=True)
 
         produce(topic, 0, event(2))
         behind = None

@@ -102,6 +102,10 @@ services:
       WEBHDFS_ENDPOINT: http://hdfs-namenode:9870
       WEBHDFS_USER: root
       PROGRESS_ROOT: hdfs://hdfs-namenode:8020/warehouse/progress
+      BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-Europe/London}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-cdc.incremental.binlog}
+      SPARK_STREAMING_CHECKPOINT: ${SPARK_STREAMING_CHECKPOINT:-hdfs://hdfs-namenode:8020/warehouse/checkpoints/offline_sink}
       HIVE_JDBC_URL: jdbc:hive2://hive-server:10000/default
       HIVE_USER: root
       HIVE_PASSWORD:
@@ -153,6 +157,7 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-dev}
       KAFKA_TOPIC: ${KAFKA_TOPIC:-cdc.incremental.binlog}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-Europe/London}
       LAKE_ROOT: ${LAKE_ROOT:-hdfs://hdfs-namenode:8020/warehouse}
       PROGRESS_ROOT: ${PROGRESS_ROOT:-hdfs://hdfs-namenode:8020/warehouse/progress}
       WEBHDFS_ENDPOINT: http://hdfs-namenode:9870
