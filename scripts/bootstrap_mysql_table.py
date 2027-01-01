@@ -55,6 +55,8 @@ def _write_bootstrap(metadata_path, lake_root, event_file, replace):
             dt = event_day(event)
             grouped[dt].append(event_to_binlog_row(event))
 
+    from warehouse.business_time import bind_lake_timezone
+    bind_lake_timezone(lake_root)
     lake = WebHdfsLake(str(lake_root)) if is_hdfs_root(lake_root) else LocalLake(Path(lake_root))
     written: list[object] = []
     for dt, rows in grouped.items():

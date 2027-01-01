@@ -25,10 +25,16 @@ class LakeTimezoneTest(unittest.TestCase):
         from warehouse.business_time import bind_lake_timezone
         with tempfile.TemporaryDirectory() as tmp:
             lake = Path(tmp) / "lake"
-            (lake / "ods_binlog" / "db=trade").mkdir(parents=True)
+            (lake / "ods_binlog").mkdir(parents=True)
+            with patch.dict(os.environ, {"BUSINESS_TIMEZONE": "Europe/London"}):
+                self.assertEqual(bind_lake_timezone(lake), "Europe/London")
+            other = Path(tmp) / "other"
+            part = other / "ods_binlog" / "db=trade" / "table=orders" / "dt=2026-07-01"
+            part.mkdir(parents=True)
+            (part / "part-00000.parquet").write_bytes(b"parquet")
             with patch.dict(os.environ, {"BUSINESS_TIMEZONE": "Europe/London"}):
                 with self.assertRaisesRegex(RuntimeError, "timezone mismatch or missing marker"):
-                    bind_lake_timezone(lake)
+                    bind_lake_timezone(other)
 
     def test_marker_mismatch_is_refused(self):
         from warehouse.business_time import bind_lake_timezone

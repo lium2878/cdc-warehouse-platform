@@ -40,9 +40,9 @@ Single writer per table, local filesystem or HDFS only. No concurrent bootstrap,
 
 Committed offsets come from the Spark sink checkpoint. Earliest and end offsets come from Kafka. At the start of the daily job the broker end offset of every partition is frozen once. The job waits, up to `DELAY_GATE_WAIT_SECONDS`, until each committed offset is at least that frozen target. Later writes do not move the target. A committed offset below the earliest retained offset, a committed offset above the current end offset, or any partition-set mismatch fails immediately.
 
-A table with no binlog partition for the day is a confirmed zero-change day only after that Kafka precheck succeeds and the table's progress does not already claim that day. If progress claims the day but the partition is missing, the job fails before any table is published.
+After that wait, the job reads the Spark file-sink commit log. Every committed parquet file must still exist. A table with no partition for the day is a confirmed zero-change day only when that commit log exists and lists no file for the table and day. A missing commit log, or a committed file that is gone, fails the job before any table is published.
 
-The default business zone is `Europe/London`. The lake records that zone in `_business_timezone`. An existing lake partitioned in `Asia/Shanghai` must keep `BUSINESS_TIMEZONE=Asia/Shanghai` and write that marker before the next ingest. To move to London, rebuild the binlog and ODS partitions, then write `_business_timezone` with `Europe/London`. A missing or different marker is refused, so an upgrade cannot mix zones.
+The default business zone is `Europe/London`. The lake records that zone in `_business_timezone`. An empty `ods_binlog` directory created by initialization is not historical data. An existing lake partitioned in `Asia/Shanghai` must keep `BUSINESS_TIMEZONE=Asia/Shanghai` and write that marker before the next ingest. To move to London, rebuild the binlog and ODS partitions, then write `_business_timezone` with `Europe/London`. A missing or different marker is refused, so an upgrade cannot mix zones.
 
 Opt-in Kafka acceptance:
 

@@ -48,6 +48,23 @@ def day_is_closed(day: str, now_ts: int, close_delay_seconds: int) -> bool:
 TIMEZONE_MARKER = "_business_timezone"
 
 
+def _local_has_binlog_data(binlog: Path) -> bool:
+    if not binlog.exists():
+        return False
+    return any(path.suffix == ".parquet" or path.name.startswith("dt=") for path in binlog.rglob("*"))
+
+
+def _hdfs_has_binlog_data(lake, path) -> bool:
+    for item in lake.list_status(path):
+        name = item.get("pathSuffix", "")
+        child = path / name
+        if name.startswith("dt=") or name.endswith(".parquet"):
+            return True
+        if item.get("type") == "DIRECTORY" and _hdfs_has_binlog_data(lake, child):
+            return True
+    return False
+
+
 def bind_lake_timezone(lake_root) -> str:
     """Refuse to mix business time zones in one lake.
 
@@ -71,8 +88,7 @@ def bind_lake_timezone(lake_root) -> str:
             if recorded != zone:
                 raise RuntimeError(message + f" Lake marker is {recorded}.")
             return zone
-        binlog = HdfsPath(str(lake_root).rstrip("/")) / "ods_binlog"
-        if lake.exists(binlog):
+        if _hdfs_has_binlog_data(lake, HdfsPath(str(lake_root).rstrip("/")) / "ods_binlog"):
             raise RuntimeError(message)
         lake.write_text(marker, zone)
         return zone
@@ -84,8 +100,7 @@ def bind_lake_timezone(lake_root) -> str:
         if recorded != zone:
             raise RuntimeError(message + f" Lake marker is {recorded}.")
         return zone
-    binlog = root / "ods_binlog"
-    if binlog.exists() and any(binlog.iterdir()):
+    if _local_has_binlog_data(root / "ods_binlog"):
         raise RuntimeError(message)
     root.mkdir(parents=True, exist_ok=True)
     marker.write_text(zone, encoding="utf-8")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -51,6 +52,47 @@ def binlog_partitions(metadata_path: Path, lake_root: str | Path) -> list[str]:
     ]
 
 
+def committed_binlog_files(lake_root: str | Path) -> list[str] | None:
+    """Return parquet paths still marked added in the Spark file-sink commit log."""
+    if is_hdfs_root(lake_root):
+        lake = WebHdfsLake(str(lake_root))
+        log_dir = lake.root / "ods_binlog" / "_spark_metadata"
+        names = [item.get("pathSuffix", "") for item in lake.list_status(log_dir)]
+        read = lambda name: lake.read_text(log_dir / name)
+        exists = lambda path: lake.exists(type(log_dir)(path))
+    else:
+        log_dir = Path(lake_root) / "ods_binlog" / "_spark_metadata"
+        if not log_dir.exists():
+            return None
+        names = [child.name for child in log_dir.iterdir()]
+        read = lambda name: (log_dir / name).read_text(encoding="utf-8")
+        exists = lambda path: Path(path).exists()
+    logs = sorted(name for name in names if name.isdigit() or name.endswith(".compact"))
+    if not logs:
+        return None
+    added = []
+    for name in logs:
+        for line in read(name).splitlines()[1:]:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            path = row.get("path", "")
+            if row.get("action") == "delete":
+                added = [item for item in added if item != path]
+            elif row.get("action", "add") == "add" and path.endswith(".parquet"):
+                added.append(path)
+    missing = [path for path in added if not exists(_local_commit_path(path, lake_root))]
+    if missing:
+        raise RuntimeError(f"committed binlog file is missing: {missing[0]}")
+    return added
+
+
+def _local_commit_path(path: str, lake_root: str | Path) -> str:
+    if is_hdfs_root(lake_root) or path.startswith("hdfs://") or path.startswith("file:"):
+        return path[5:] if path.startswith("file:") else path
+    return path
+
+
 def run_daily_merge(
     metadata_root: Path,
     lake_root: str | Path,
@@ -82,35 +124,46 @@ def run_daily_merge(
         partition: bound["end"]
         for partition, bound in live_partition_bounds(bootstrap, topic).items()
     }
+    allowed, reason = can_merge(
+        progress_root,
+        "",
+        "",
+        max_delay_seconds,
+        require_committed=False,
+        after_day=biz_dt,
+        checkpoint=checkpoint,
+        bootstrap_servers=bootstrap,
+        topic=topic,
+        targets=frozen,
+        wait_seconds=wait_seconds,
+    )
+    if not allowed:
+        raise RuntimeError(f"delay gate blocked Kafka catch-up: {reason}")
+    committed = committed_binlog_files(lake_root)
     planned = []
-    for index, metadata_path in enumerate(paths):
+    for metadata_path in paths:
         metadata = load_table_metadata(metadata_path)
+        database = metadata["source_database"]
+        table = metadata["source_table"]
         available_dt = set(binlog_partitions(metadata_path, lake_root))
         has_day = biz_dt in available_dt
-        allowed, reason = can_merge(
-            progress_root,
-            metadata["source_database"],
-            metadata["source_table"],
-            max_delay_seconds,
-            require_committed=has_day,
-            after_day=biz_dt,
-            checkpoint=checkpoint,
-            bootstrap_servers=bootstrap,
-            topic=topic,
-            targets=frozen,
-            wait_seconds=wait_seconds if index == 0 else 0,
-        )
-        if not allowed:
+        day_files = [] if committed is None else [
+            path for path in committed
+            if f"/db={database}/table={table}/dt={biz_dt}/" in path or f"\\db={database}\\table={table}\\dt={biz_dt}\\" in path
+        ]
+        if has_day:
+            progress = read_progress(progress_root, database, table)
+            if not progress or progress.get("source") != "parquet":
+                raise RuntimeError(f"waiting for committed Parquet progress: {database}.{table}")
+            planned.append((metadata_path, "merge"))
+            continue
+        if committed is None:
             raise RuntimeError(
-                f"delay gate blocked {metadata['source_database']}.{metadata['source_table']}: {reason}"
+                f"cannot prove zero change for {database}.{table} dt={biz_dt}: missing committed file log"
             )
-        if not has_day:
-            progress = read_progress(progress_root, metadata["source_database"], metadata["source_table"])
-            if progress and progress.get("partition_dt") == biz_dt:
-                raise RuntimeError(
-                    f"missing binlog input for {metadata['source_database']}.{metadata['source_table']} dt={biz_dt}"
-                )
-        planned.append((metadata_path, "merge" if has_day else "skipped:proven_zero_change"))
+        if day_files:
+            raise RuntimeError(f"missing binlog input for {database}.{table} dt={biz_dt}")
+        planned.append((metadata_path, "skipped:proven_zero_change"))
     for metadata_path, action in planned:
         if action != "merge":
             messages.append(f"{metadata_path.name} dt={biz_dt} {action}")
