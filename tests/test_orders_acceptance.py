@@ -227,7 +227,7 @@ class OrderAcceptanceTest(unittest.TestCase):
             result = run_orders(spark, "examples/uk_orders/project.json", root)
             self.assertTrue(result["passed"])
             self.assertEqual(result["event_days"], ["2026-07-01", "2026-07-02", "2026-07-03"])
-            self.assertEqual(spark.conf.get("spark.sql.session.timeZone"), "Asia/Shanghai")
+            self.assertEqual(spark.conf.get("spark.sql.session.timeZone"), "Europe/London")
 
             def replay():
                 run_pyspark_merge("metadata/tables/trade.order_info.json", root,

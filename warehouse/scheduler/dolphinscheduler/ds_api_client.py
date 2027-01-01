@@ -210,7 +210,7 @@ class DolphinSchedulerClient:
                 "startTime": "2026-01-01 00:00:00",
                 "endTime": "2099-12-31 23:59:59",
                 "crontab": cron,
-                "timezoneId": "Asia/Shanghai",
+                "timezoneId": __import__("warehouse.business_time", fromlist=["business_timezone_name"]).business_timezone_name(),
             }),
             "failureStrategy": "CONTINUE",
             "warningType": "NONE",

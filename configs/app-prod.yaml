@@ -9,8 +9,7 @@ storage:
 
 timezone:
   source: UTC
-  warehouse: Asia/Shanghai
-  offset_seconds: 28800
+  business: ${BUSINESS_TIMEZONE:-Europe/London}
 
 pipeline:
   default_process_date: ${BIZ_DT}

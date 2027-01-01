@@ -2,10 +2,9 @@
 set -euo pipefail
 
 project_root="${PROJECT_ROOT:-/opt/cdc-warehouse-platform}"
-export TZ=Asia/Shanghai
 biz_dt="${1:-${BIZ_DT:-}}"
 if [[ -z "${biz_dt}" ]]; then
-  biz_dt="$(python3 -c 'from datetime import date, timedelta; print(date.today() - timedelta(days=1))')"
+  biz_dt="$(cd "${project_root}" && python3 -c 'from warehouse.business_time import previous_business_day; print(previous_business_day())')"
 fi
 mkdir -p "${project_root}/data/ops"
 "${project_root}/deploy/run_job.sh" daily-merge "${biz_dt}" 2>&1 | tee -a "${project_root}/data/ops/spark_sql_merge.log"

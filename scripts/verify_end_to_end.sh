@@ -54,7 +54,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "${biz_dt}" ]]; then
-  biz_dt="$(python3 -c 'from datetime import date,timedelta; print((date.today()-timedelta(days=1)).isoformat())')"
+  biz_dt="$(python3 -c 'from warehouse.business_time import previous_business_day; print(previous_business_day())')"
 fi
 
 mkdir -p data/ops

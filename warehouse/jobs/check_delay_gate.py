@@ -7,7 +7,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+import os
+
 from configs.loader import load_config
+from warehouse.business_time import previous_business_day
 from warehouse.jobs.delay_gate import can_merge
 
 
@@ -30,11 +33,17 @@ def main() -> None:
         sys.exit(0)
 
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    biz_dt = sys.argv[1] if len(sys.argv) > 1 else previous_business_day()
     allowed, reason = can_merge(
         progress_root,
         metadata["source_database"],
         metadata["source_table"],
-        max_delay_seconds,
+        delay_cfg.get("day_close_delay_seconds", max_delay_seconds),
+        require_committed=True,
+        after_day=biz_dt,
+        checkpoint=os.environ.get("SPARK_STREAMING_CHECKPOINT"),
+        bootstrap_servers=os.environ.get("KAFKA_BOOTSTRAP_SERVERS"),
+        topic=os.environ.get("KAFKA_TOPIC", "cdc.incremental.binlog"),
     )
     print(reason)
     if not allowed:

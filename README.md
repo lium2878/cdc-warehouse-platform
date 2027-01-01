@@ -108,7 +108,7 @@ Use `live()` for reporting. The state table retains deleted records to reject st
 
 The Parquet path assumes stable keys and business dates, full-row events and a single writer. Directory swaps do not provide cross-partition transactions. Interrupted swaps are recovered by `warehouse/storage/partition_publish.py`; that recovery stays the interim safeguard until phase 3 replaces the swap with Iceberg `MERGE INTO`. Back up snapshots, hidden markers and checkpoints before changing partition conventions.
 
-The daily PySpark gate requires committed incremental progress beyond the business day. A bootstrap alone cannot advance it. Low-activity tables may wait, and a table timestamp does not prove all Kafka partitions have caught up. Read the [cutover notes](examples/uk_orders/README.md#上线前注意) and [snapshot position guide](examples/uk_orders/README.md#mysql-位点模式) before enabling `--with-position`.
+The daily gate allows a business day only when every Kafka partition's Spark checkpoint offset equals that partition's current end offset, and the business day has ended in `BUSINESS_TIMEZONE` (default `Europe/London`) plus the configured close delay. A quiet partition does not block the day once it is caught up. A partition that is behind blocks the day even if another partition has newer events. If a committed offset is below the partition's earliest retained offset, the gate fails closed and the recovery path is to re-bootstrap and reset the sink checkpoint. The sink keeps `failOnDataLoss=true`. Read the [cutover notes](examples/uk_orders/README.md#上线前注意) and [snapshot position guide](examples/uk_orders/README.md#mysql-位点模式) before enabling `--with-position`.
 
 ## Snapshot Integration Test
 

@@ -56,10 +56,7 @@ find_pyspark_python() {
 }
 
 default_biz_dt() {
-  TZ=Asia/Shanghai python3 - <<'PY'
-from datetime import date, timedelta
-print((date.today() - timedelta(days=1)).isoformat())
-PY
+  (cd "$(repo_root)" && python3 -c 'from warehouse.business_time import previous_business_day; print(previous_business_day())')
 }
 
 run_spark_streaming() {

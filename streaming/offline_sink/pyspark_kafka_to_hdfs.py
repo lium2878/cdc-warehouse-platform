@@ -81,6 +81,8 @@ def run_local_file_batch(
     from pyspark.sql.functions import col, from_json
     from warehouse.spark_runtime.maxwell_schema import maxwell_schema
 
+    from warehouse.business_time import bind_lake_timezone
+    bind_lake_timezone(output_root)
     owned = spark is None
     spark = spark or create_spark("cdc-offline-local-file", master)
     try:
@@ -94,18 +96,23 @@ def run_local_file_batch(
             spark.stop()
 
 
-def track_committed_files(spark, output_root, checkpoint, progress_root, trigger_seconds=None):
+def track_committed_files(spark, output_root, checkpoint, progress_root, trigger_seconds=None,
+                         bootstrap_servers=None, topic=None):
     """Read the file sink's commit log, never a separate Kafka offset stream."""
     from pyspark.sql.functions import max as spark_max
     from warehouse.jobs.delay_gate import write_progress
+    from warehouse.kafka_offsets import partition_snapshot
 
     def update_progress(batch, batch_id):
         rows = (batch.where("type IN ('insert','update','delete') AND ts IS NOT NULL")
                 .groupBy("database_name", "table_name")
                 .agg(spark_max("ts").alias("ts"))
                 .withColumn("dt", event_day()).collect())
+        partitions = None
+        if bootstrap_servers and topic:
+            partitions = partition_snapshot(checkpoint, bootstrap_servers, topic)
         for row in rows:
-            write_progress(progress_root, row.database_name, row.table_name, row.ts, row.dt)
+            write_progress(progress_root, row.database_name, row.table_name, row.ts, row.dt, partitions)
         if rows:
             print(f"[committed-progress] batch={batch_id} tables={len(rows)}", flush=True)
 
@@ -141,7 +148,12 @@ def run_kafka_stream(
     from pyspark.sql.functions import col, current_timestamp, from_json, size
     from warehouse.spark_runtime.maxwell_schema import maxwell_schema
 
+    from warehouse.business_time import bind_lake_timezone
+    bind_lake_timezone(output_root)
     spark = create_spark("cdc-offline-kafka-stream", master)
+    from warehouse.kafka_offsets import latest_committed_offsets, partition_snapshot, require_no_retention_gap
+    if latest_committed_offsets(checkpoint, topic) is not None:
+        require_no_retention_gap(partition_snapshot(checkpoint, bootstrap_servers, topic), topic)
     reader = (
         spark.readStream
         .format("kafka")
@@ -193,7 +205,8 @@ def run_kafka_stream(
         writer = writer.trigger(processingTime=f"{trigger_seconds} seconds")
     writer.start()
     if progress_root:
-        track_committed_files(spark, output_root, checkpoint, progress_root, trigger_seconds)
+        track_committed_files(spark, output_root, checkpoint, progress_root, trigger_seconds,
+                              bootstrap_servers, topic)
     spark.streams.awaitAnyTermination()
 
 

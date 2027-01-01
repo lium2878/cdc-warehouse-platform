@@ -27,8 +27,8 @@ DEFAULT_HDFS_ROOT = "hdfs://localhost:8020/warehouse"
 
 
 def event_day(event: dict) -> str:
-    # Match the Asia/Shanghai Spark session for contemporary Maxwell timestamps.
-    return datetime.fromtimestamp(int(event["ts"]), timezone(timedelta(hours=8))).date().isoformat()
+    from warehouse.business_time import event_day as business_event_day
+    return business_event_day(int(event["ts"]))
 
 
 def replace_ods_binlog(metadata_path: Path, lake_root: str | Path, event_file: Path) -> list[object]:
@@ -55,6 +55,8 @@ def _write_bootstrap(metadata_path, lake_root, event_file, replace):
             dt = event_day(event)
             grouped[dt].append(event_to_binlog_row(event))
 
+    from warehouse.business_time import bind_lake_timezone
+    bind_lake_timezone(lake_root)
     lake = WebHdfsLake(str(lake_root)) if is_hdfs_root(lake_root) else LocalLake(Path(lake_root))
     written: list[object] = []
     for dt, rows in grouped.items():

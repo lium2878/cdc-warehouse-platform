@@ -36,6 +36,23 @@ Single writer per table, local filesystem or HDFS only. No concurrent bootstrap,
 4. A single legacy `_previous_<date>_<run>` can restore a missing partition. Ambiguous backups require manual inspection. Do not delete hidden directories to bypass an error.
 5. Reconcile keys, versions, tombstones and amounts before resuming dependent jobs. Recovery does not automatically replay missed event days or rebuild downstream history.
 
+## Kafka partition gate
+
+Committed offsets come from the Spark sink checkpoint. Earliest and end offsets come from Kafka. At the start of the daily job the broker end offset of every partition is frozen once. The job waits, up to `DELAY_GATE_WAIT_SECONDS`, until each committed offset is at least that frozen target. Later writes do not move the target. A committed offset below the earliest retained offset, a committed offset above the current end offset, or any partition-set mismatch fails immediately.
+
+After that wait, the job reads the Spark file-sink commit log. Every committed parquet file must still exist. A table with no partition for the day is a confirmed zero-change day only when that commit log exists and lists no file for the table and day. A missing commit log, or a committed file that is gone, fails the job before any table is published.
+
+The default business zone is `Europe/London`. The lake records that zone in `_business_timezone`. An empty `ods_binlog` directory created by initialization is not historical data. An existing lake partitioned in `Asia/Shanghai` must keep `BUSINESS_TIMEZONE=Asia/Shanghai` and write that marker before the next ingest. To move to London, rebuild the binlog and ODS partitions, then write `_business_timezone` with `Europe/London`. A missing or different marker is refused, so an upgrade cannot mix zones.
+
+Opt-in Kafka acceptance:
+
+```bash
+docker compose -f docker/docker-compose.yml up -d zookeeper kafka
+RUN_KAFKA_GATE=1 python3 scripts/smoke_kafka_partition_gate.py
+```
+
+The script creates one UUID topic and deletes only that topic.
+
 ## HDFS SIGKILL acceptance
 
 Opt-in. Start the repo HDFS services, then run:
