@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -66,7 +67,7 @@ def fs_for(spark, path):
 
 
 def write_text(fs, jpath, path, text):
-    stream = fs.create(jpath(path), True)
+    stream = fs.create(jpath(path), False)
     try:
         stream.writeBytes(text)
     finally:
@@ -114,61 +115,31 @@ def cleanup_run(spark, lake, token):
         raise SystemExit(f"cannot remove owned run directory {lake}")
 
 
-def require_token(token):
-    if not TOKEN_RE.fullmatch(token):
-        raise SystemExit(f"invalid recovery token: {token}")
-    return token
-
-
 def sentinel_path(token):
-    return f"{TEST_ROOT}/{SENTINEL_PREFIX}{require_token(token)}"
+    if not TOKEN_RE.fullmatch(token):
+        raise SystemExit("invalid recovery token")
+    return f"{TEST_ROOT}/{SENTINEL_PREFIX}{token}"
 
 
 def create_sentinel(spark, token):
     path = sentinel_path(token)
-    content = require_token(token)
     fs, jpath = fs_for(spark, TEST_ROOT)
-    if not fs.exists(jpath(TEST_ROOT)) and not fs.mkdirs(jpath(TEST_ROOT)):
-        raise SystemExit(f"cannot create test root {TEST_ROOT}")
-    if fs.exists(jpath(path)):
-        raise SystemExit(f"sentinel already exists: {path}")
-    write_text(fs, jpath, path, content)
-    recorded = read_text(fs, jpath, path)
-    if recorded != content:
+    write_text(fs, jpath, path, token)
+    if read_text(fs, jpath, path) != token:
         raise SystemExit(f"sentinel content was not recorded: {path}")
-    return path, recorded
 
 
-def assert_sentinel_unchanged(spark, path, token, content):
-    expected = sentinel_path(token)
-    if path != expected:
-        raise SystemExit(f"sentinel path is not this run's file: {path}")
-    if content != token:
-        raise SystemExit("recorded sentinel content does not match this run")
+def finish_sentinel(spark, token):
+    # Never accept an arbitrary cleanup path. The UUID is also the expected content.
+    path = sentinel_path(token)
     fs, jpath = fs_for(spark, TEST_ROOT)
-    if not fs.exists(jpath(TEST_ROOT)):
-        raise SystemExit("test root was deleted")
-    if not fs.exists(jpath(path)):
-        raise SystemExit("this run's sentinel is missing after cleanup")
-    if read_text(fs, jpath, path) != content:
-        raise SystemExit("this run's sentinel content changed")
-
-
-def remove_own_sentinel(spark, path, token):
-    expected = sentinel_path(token)
-    if path != expected or path.rstrip("/") == TEST_ROOT:
-        raise SystemExit(f"refusing to remove a sentinel that is not this run's: {path}")
-    fs, jpath = fs_for(spark, path)
-    if fs.exists(jpath(path)) and not fs.delete(jpath(path), False):
-        raise SystemExit(f"cannot remove sentinel {path}")
-    if fs.exists(jpath(path)):
-        raise SystemExit("sentinel still present after removal")
-
-
-def finish_sentinel(spark, path, token, content):
-    assert_sentinel_unchanged(spark, path, token, content)
+    if not fs.exists(jpath(TEST_ROOT)) or not fs.exists(jpath(path)):
+        raise SystemExit(f"missing test root or sentinel: {path}")
+    if read_text(fs, jpath, path) != token:
+        raise SystemExit(f"sentinel content changed: {path}")
     print("PASS sentinel", flush=True)
-    remove_own_sentinel(spark, path, token)
+    if not fs.delete(jpath(path), False) or fs.exists(jpath(path)):
+        raise SystemExit(f"cannot remove sentinel {path}")
     print("PASS sentinel_removed", flush=True)
 
 
@@ -391,10 +362,15 @@ def main():
 
     hdfs_ready()
     spark = spark_session()
-    lake = token = sentinel = content = None
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(spark.stop)
         lake, token = create_run_dir(spark)
-        sentinel, content = create_sentinel(spark, token)
+        try:
+            create_sentinel(spark, token)
+            cleanup.callback(finish_sentinel, spark, token)
+        finally:
+            # LIFO: clean the run directory before checking the sibling sentinel.
+            cleanup.callback(cleanup_run, spark, lake, token)
         os.environ["HDFS_RECOVERY_LAKE"] = lake
         os.environ["HDFS_RECOVERY_TOKEN"] = token
         ingest(spark, lake, token)
@@ -437,20 +413,6 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report, indent=2), flush=True)
-    finally:
-        try:
-            cleanup_error = None
-            try:
-                if lake and token:
-                    cleanup_run(spark, lake, token)
-            except BaseException as exc:
-                cleanup_error = exc
-            if sentinel and token and content:
-                finish_sentinel(spark, sentinel, token, content)
-            if cleanup_error:
-                raise cleanup_error
-        finally:
-            spark.stop()
 
 
 if __name__ == "__main__":
