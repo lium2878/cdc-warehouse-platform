@@ -177,13 +177,20 @@ class OrderAcceptanceTest(unittest.TestCase):
                 run_layers(tmp, "2026-07-02", spark=spark)
             pending.rmdir()
             prev = root / "dwt/dwt_trade_user_td/dt=2026-07-01"
-            spark.sql("""SELECT 7L user_id, 2L total_order_cnt, 90D total_pay_amount,
+            spark.sql("""SELECT 7L user_id, 2L total_order_cnt, cast(90 as decimal(29,2)) total_pay_amount,
                          '2026-06-01' first_order_date, '2026-06-30' last_order_date""").write.parquet(str(prev))
+            orders = root / "ods/db=trade/table=order_info/dt=2026-07-02"
+            spark.sql("SELECT 1D pay_amount").write.parquet(str(orders))
+            with self.assertRaisesRegex(ValueError, "rebuild pay_amount"):
+                run_layers(tmp, "2026-07-02", spark=spark)
+            spark.sql("""SELECT 1L id, 8L user_id, 'paid' order_status, 1 ver,
+                         cast('9007199254740992.01' as decimal(18,2)) pay_amount""").write.mode("overwrite").parquet(str(orders))
             run_layers(tmp, "2026-07-02", spark=spark)
-            user = spark.read.parquet(str(prev.parent / "dt=2026-07-02")).first()
+            user = spark.read.parquet(str(prev.parent / "dt=2026-07-02")).where("user_id=7").first()
             self.assertEqual((user.last_order_date, user.total_order_cnt), ("2026-06-30", 2))
             ads = spark.read.parquet(str(root / "ads/ads_trade_dashboard_1d/dt=2026-07-02"))
-            self.assertEqual(ads.where("metric_name = 'total_gmv'").first().metric_value, 90)
+            self.assertEqual(str(ads.where("metric_name = 'total_gmv'").first().metric_value),
+                             "9007199254741082.010000")
 
     def test_dimension_guards(self):
         from warehouse.model import build_layers

@@ -5,7 +5,7 @@
     {"name": "id", "type": "bigint"},
     {"name": "user_id", "type": "bigint"},
     {"name": "order_no", "type": "string"},
-    {"name": "pay_amount", "type": "double"},
+    {"name": "pay_amount", "type": "decimal(18,2)"},
     {"name": "order_status", "type": "string"},
     {"name": "ctime", "type": "string"},
     {"name": "utime", "type": "string"},

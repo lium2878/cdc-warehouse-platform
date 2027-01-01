@@ -79,7 +79,7 @@ TRADE_LINEAGE: dict[str, Any] = {
                 "id":           {"source": "MySQL.order_info.id",            "type": "bigint"},
                 "user_id":      {"source": "MySQL.order_info.user_id",       "type": "bigint"},
                 "order_no":     {"source": "MySQL.order_info.order_no",      "type": "string"},
-                "pay_amount":   {"source": "MySQL.order_info.pay_amount",    "type": "double"},
+                "pay_amount":   {"source": "MySQL.order_info.pay_amount",    "type": "decimal(18,2)"},
                 "order_status": {"source": "MySQL.order_info.order_status",  "type": "string"},
                 "ctime":        {"source": "MySQL.order_info.ctime",         "type": "string"},
                 "utime":        {"source": "MySQL.order_info.utime",         "type": "string"},

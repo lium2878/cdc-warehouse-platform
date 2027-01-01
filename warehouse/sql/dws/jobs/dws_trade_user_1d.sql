@@ -5,4 +5,5 @@ select
   sum(pay_amount) as pay_amount
 from dwd.dwd_trade_order_detail_di
 where dt = '${biz_dt}'
+  and upper(trim(order_status)) = 'PAID'
 group by user_id;

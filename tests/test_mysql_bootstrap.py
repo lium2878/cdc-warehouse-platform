@@ -37,6 +37,20 @@ METADATA = {
 
 
 class MysqlBootstrapTest(unittest.TestCase):
+    def test_order_snapshot_preserves_cents(self):
+        import pyarrow.parquet as pq
+        path = Path("metadata/tables/trade.order_info.json")
+        metadata = json.loads(path.read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for amount in ("0.10", "9007199254740992.01", "9999999999999999.99"):
+                rows = rows_from_tsv(f"1\t2\tUK1\t{amount}\tpaid\t2026-07-01\t2026-07-01\t1", metadata)
+                events = write_events(build_bootstrap_events(rows, metadata), root / "full.jsonl")
+                output, = replace_ods_snapshot(path, root, events)
+                table = pq.ParquetFile(output).read()
+                self.assertEqual(str(table.schema.field("pay_amount").type), "decimal128(18, 2)")
+                self.assertEqual(str(table.to_pylist()[0]["pay_amount"]), amount)
+
     def test_consistent_snapshot_unlocks_before_scan(self):
         reader, guard = MagicMock(), MagicMock()
         scan = reader.cursor.return_value.__enter__.return_value

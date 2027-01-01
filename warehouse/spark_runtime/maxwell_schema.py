@@ -17,7 +17,8 @@ def maxwell_schema():
 
 
 def metadata_to_spark_schema(metadata: dict):
-    from pyspark.sql.types import DoubleType, IntegerType, LongType, StringType, StructField, StructType
+    from pyspark.sql.types import DecimalType, DoubleType, IntegerType, LongType, StringType, StructField, StructType
+    from warehouse.decimal_types import decimal_spec
 
     type_map = {
         "bigint": LongType(),
@@ -26,6 +27,11 @@ def metadata_to_spark_schema(metadata: dict):
         "float": DoubleType(),
         "string": StringType()
     }
-    fields = [StructField(column["name"], type_map.get(column["type"], StringType()), True) for column in metadata["columns"]]
+    fields = []
+    for column in metadata["columns"]:
+        kind = column["type"].lower()
+        spec = decimal_spec(kind)
+        dtype = DecimalType(*spec) if spec else type_map.get(kind, StringType())
+        fields.append(StructField(column["name"], dtype, True))
     fields.append(StructField("dt", StringType(), True))
     return StructType(fields)

@@ -12,7 +12,7 @@ from warehouse.metadata_loader import load_table_metadata
 ROOT = Path(__file__).resolve().parents[2]
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 TYPES = {"int": "INT", "integer": "INT", "bigint": "BIGINT", "string": "STRING",
-         "double": "DOUBLE", "float": "FLOAT", "boolean": "BOOLEAN",
+         "double": "DOUBLE", "float": "FLOAT", "boolean": "BOOLEAN", "decimal(18,2)": "DECIMAL(18,2)",
          "date": "DATE", "timestamp": "DATETIME", "datetime": "DATETIME"}
 RESERVED = {"src_db", "src_table", "event_type", "event_ts", "event_seq"}
 

@@ -152,7 +152,10 @@ def coerce_value(value: Any, hive_type: str, *, from_tsv=True) -> Any:
     normalized_type = hive_type.lower()
     if normalized_type in {"bigint", "int", "integer", "smallint", "tinyint"}:
         return int(value)
-    if normalized_type in {"double", "float", "decimal"}:
+    if normalized_type.startswith("decimal"):
+        # Keep MySQL decimal text exact through the JSON event envelope.
+        return str(value)
+    if normalized_type in {"double", "float"}:
         return float(value)
     return str(value)
 

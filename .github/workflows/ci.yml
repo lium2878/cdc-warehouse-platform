@@ -46,7 +46,9 @@ jobs:
           RUN_SPARK_ACCEPTANCE: '1'
           SPARK_LOCAL_IP: 127.0.0.1
           PYSPARK_PYTHON: ${{ github.workspace }}/.venv/bin/python
-        run: .venv/bin/python -m unittest discover -s tests -p test_orders_acceptance.py -v
+        run: |
+          .venv/bin/python -m unittest discover -s tests -p test_orders_acceptance.py -v
+          .venv/bin/python -m unittest discover -s tests -p test_decimal_cdc.py -v
 
   # ------------------------------------------------------------------
   # Java (SpringBoot) tests
