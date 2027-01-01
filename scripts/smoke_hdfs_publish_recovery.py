@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 TEST_ROOT = "hdfs://hdfs-namenode:8020/warehouse/hdfs_recovery_test"
 OWNER_FILE = "_hdfs_recovery_owner"
+SENTINEL_PREFIX = "sentinel_"
 META = "metadata/tables/trade.order_info.json"
 EVENTS = ROOT / "examples/uk_orders/events.jsonl"
 DAYS = ["2026-07-01", "2026-07-02", "2026-07-03"]
@@ -111,6 +112,64 @@ def cleanup_run(spark, lake, token):
     fs, jpath = fs_for(spark, lake)
     if lake.rstrip("/") == TEST_ROOT or not fs.delete(jpath(lake), True):
         raise SystemExit(f"cannot remove owned run directory {lake}")
+
+
+def require_token(token):
+    if not TOKEN_RE.fullmatch(token):
+        raise SystemExit(f"invalid recovery token: {token}")
+    return token
+
+
+def sentinel_path(token):
+    return f"{TEST_ROOT}/{SENTINEL_PREFIX}{require_token(token)}"
+
+
+def create_sentinel(spark, token):
+    path = sentinel_path(token)
+    content = require_token(token)
+    fs, jpath = fs_for(spark, TEST_ROOT)
+    if not fs.exists(jpath(TEST_ROOT)) and not fs.mkdirs(jpath(TEST_ROOT)):
+        raise SystemExit(f"cannot create test root {TEST_ROOT}")
+    if fs.exists(jpath(path)):
+        raise SystemExit(f"sentinel already exists: {path}")
+    write_text(fs, jpath, path, content)
+    recorded = read_text(fs, jpath, path)
+    if recorded != content:
+        raise SystemExit(f"sentinel content was not recorded: {path}")
+    return path, recorded
+
+
+def assert_sentinel_unchanged(spark, path, token, content):
+    expected = sentinel_path(token)
+    if path != expected:
+        raise SystemExit(f"sentinel path is not this run's file: {path}")
+    if content != token:
+        raise SystemExit("recorded sentinel content does not match this run")
+    fs, jpath = fs_for(spark, TEST_ROOT)
+    if not fs.exists(jpath(TEST_ROOT)):
+        raise SystemExit("test root was deleted")
+    if not fs.exists(jpath(path)):
+        raise SystemExit("this run's sentinel is missing after cleanup")
+    if read_text(fs, jpath, path) != content:
+        raise SystemExit("this run's sentinel content changed")
+
+
+def remove_own_sentinel(spark, path, token):
+    expected = sentinel_path(token)
+    if path != expected or path.rstrip("/") == TEST_ROOT:
+        raise SystemExit(f"refusing to remove a sentinel that is not this run's: {path}")
+    fs, jpath = fs_for(spark, path)
+    if fs.exists(jpath(path)) and not fs.delete(jpath(path), False):
+        raise SystemExit(f"cannot remove sentinel {path}")
+    if fs.exists(jpath(path)):
+        raise SystemExit("sentinel still present after removal")
+
+
+def finish_sentinel(spark, path, token, content):
+    assert_sentinel_unchanged(spark, path, token, content)
+    print("PASS sentinel", flush=True)
+    remove_own_sentinel(spark, path, token)
+    print("PASS sentinel_removed", flush=True)
 
 
 def reset_ods(spark, lake, token):
@@ -332,15 +391,10 @@ def main():
 
     hdfs_ready()
     spark = spark_session()
-    lake = token = None
+    lake = token = sentinel = content = None
     try:
-        fs, jpath = fs_for(spark, TEST_ROOT)
-        if not fs.exists(jpath(TEST_ROOT)) and not fs.mkdirs(jpath(TEST_ROOT)):
-            raise SystemExit(f"cannot create test root {TEST_ROOT}")
-        sentinel = f"{TEST_ROOT}/sentinel"
-        write_text(fs, jpath, sentinel, "keep")
-
         lake, token = create_run_dir(spark)
+        sentinel, content = create_sentinel(spark, token)
         os.environ["HDFS_RECOVERY_LAKE"] = lake
         os.environ["HDFS_RECOVERY_TOKEN"] = token
         ingest(spark, lake, token)
@@ -378,21 +432,25 @@ def main():
         assert_same("recovery_interrupted_rerun", finish_after_recovery(spark, lake), expected)
         results["recovery_interrupted"] = "second recovery restored the pre-publish snapshot before rerun"
 
-        if read_text(fs, jpath, sentinel) != "keep":
-            raise SystemExit("sentinel on the test root was modified")
-        if not fs.exists(jpath(TEST_ROOT)):
-            raise SystemExit("test root was deleted")
-        print("PASS sentinel", flush=True)
-
         report = {"lake": lake, "baseline": expected, "results": results}
         out = ROOT / "data/ops/hdfs_publish_recovery.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report, indent=2), flush=True)
     finally:
-        if lake and token:
-            cleanup_run(spark, lake, token)
-        spark.stop()
+        try:
+            cleanup_error = None
+            try:
+                if lake and token:
+                    cleanup_run(spark, lake, token)
+            except BaseException as exc:
+                cleanup_error = exc
+            if sentinel and token and content:
+                finish_sentinel(spark, sentinel, token, content)
+            if cleanup_error:
+                raise cleanup_error
+        finally:
+            spark.stop()
 
 
 if __name__ == "__main__":
