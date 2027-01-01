@@ -18,6 +18,26 @@ class DecimalCdcTest(unittest.TestCase):
         worker.start()
         self.addCleanup(worker.stop)
 
+    def test_model_comparison_rejects_missing_detail_and_handles_no_payments(self):
+        from warehouse.jobs import pyspark_layer_sql as layers
+        from warehouse.spark_runtime.session import create_spark
+
+        spark = create_spark("order-model-compare")
+        self.addCleanup(spark.stop)
+        spark.conf.set("spark.sql.shuffle.partitions", "2")
+        spark.sql("select 8L id, 'Alice' user_name").createOrReplaceTempView("ods_user_user_info_dic")
+        spark.sql("""select 1L id, 8L user_id, 'UK1' order_no, ' refunded ' order_status,
+                     cast(10.01 as decimal(18,2)) pay_amount, '2026-07-01' ctime, '2026-07-02' utime
+                  """).createOrReplaceTempView("ods_trade_order_info_dic")
+        day = "2026-07-01"
+        detail, summary, daily = layers._model_orders(spark, day)
+        row = detail.first()
+        self.assertEqual((row.user_name, row.order_status), ("Alice", " refunded "))
+        self.assertEqual(tuple(daily.first()), (0, 0))
+        with patch.object(layers, "_model_orders", return_value=(detail.limit(0), summary, daily)):
+            with self.assertRaisesRegex(ValueError, "DWD order model differs"):
+                layers._compare_orders(spark, day)
+
     def test_late_refund_delete_and_retry(self):
         from warehouse.jobs import pyspark_layer_sql as layers
         from warehouse.jobs.pyspark_ods_merge import run_pyspark_merge, ORDER_REFRESH_MARKER
@@ -48,15 +68,18 @@ class DecimalCdcTest(unittest.TestCase):
         marker = root / f"ods/db=trade/table=order_info/dt={first}" / ORDER_REFRESH_MARKER
         original = layers._run_orders
 
-        def interrupt(session, lake, day, written):
+        def interrupt(session, lake, day, written, mode):
             if day == second:
                 raise RuntimeError("simulated failure")
-            original(session, lake, day, written)
+            original(session, lake, day, written, mode)
 
         with patch.object(layers, "_run_orders", interrupt), self.assertRaisesRegex(RuntimeError, "simulated"):
             layers.run_layers(str(root), second, spark=spark)
         self.assertTrue(marker.exists())
-        written = layers.run_layers(str(root), second, spark=spark)
+        self.assertEqual(layers.run_layers(str(root), second, spark=spark, order_mode="compare"), [])
+        self.assertTrue(marker.exists())
+        self.assertFalse((root / f"ads/ads_trade_dashboard_1d/dt={second}").exists())
+        written = layers.run_layers(str(root), second, spark=spark, order_mode="model")
         self.assertFalse(marker.exists())
         self.assertFalse(any("comment" in path and first in path for path in written))
         self.assertEqual(metrics(first)["gmv"], 40)

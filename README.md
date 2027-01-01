@@ -74,7 +74,7 @@ flowchart LR
 | Component | What runs today | Boundary |
 | --- | --- | --- |
 | CDC and snapshots | Maxwell, Kafka, Spark Structured Streaming, Parquet on HDFS or local disk | MySQL 8.0 InnoDB snapshot positioning is opt-in |
-| Batch warehouse | Existing DIM, DWD, DWS, DWT and ADS SQL jobs | The model SDK does not replace the daily SQL pipeline |
+| Batch warehouse | SQL by default; [compare or publish the JSON order model](docs/warehouse_layers.md#order-model-rollout) | Order DWT and cumulative ADS still use the shared SQL path |
 | Model SDK | Dimension joins, DWD checks, DWS and ADS aggregation, field lineage | Current-snapshot joins; generated dependencies are not automatically deployed |
 | Delta Lake | Catalog-backed merge with a caller-owned Spark session | Tested on local open-source Delta, not a Databricks workspace. Phase 2 Databricks CDC uses Lakeflow AUTO CDC, not this helper as the product path |
 | Realtime | Kudu/Impala today; Doris lab | Kudu/Impala is deprecated and will be removed. Doris is experimental until phase 3, then the Hadoop realtime serving layer. Databricks realtime uses Lakeflow and Databricks SQL. See [ADR 0003](docs/adr/0003-realtime-serving.md) |

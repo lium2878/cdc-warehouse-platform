@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -146,7 +147,7 @@ def _run_dimensions_and_comments(spark, lake_root, biz_dt, written):
     written.append(_write_partition(ads_comment, lake_root, "ads", "ads_comment_dashboard_1d", biz_dt))
 
 
-def _run_orders(spark, lake_root, biz_dt, written):
+def _sql_orders(spark):
     dwd_trade = spark.sql("""
         select
           o.id as order_id,
@@ -162,7 +163,6 @@ def _run_orders(spark, lake_root, biz_dt, written):
           on o.user_id = u.id
     """)
     dwd_trade.createOrReplaceTempView("dwd_trade_order_detail_di")
-    written.append(_write_partition(dwd_trade, lake_root, "dwd", "dwd_trade_order_detail_di", biz_dt))
 
     dws_trade = spark.sql("""
         select
@@ -174,7 +174,52 @@ def _run_orders(spark, lake_root, biz_dt, written):
         group by user_id
     """)
     dws_trade.createOrReplaceTempView("dws_trade_user_1d")
-    written.append(_write_partition(dws_trade, lake_root, "dws", "dws_trade_user_1d", biz_dt))
+    daily = spark.sql("""
+        select coalesce(sum(pay_amount), 0) as gmv, count(distinct user_id) as pay_user_cnt
+        from dws_trade_user_1d
+    """)
+    return dwd_trade, dws_trade, daily
+
+
+def _model_orders(spark, biz_dt):
+    from pyspark.sql import functions as F
+    from warehouse.model import build_layers
+
+    # The partition path supplies dt; Spark may omit it from the physical files.
+    orders = spark.table("ods_trade_order_info_dic").withColumn("dt", F.lit(biz_dt))
+    users = spark.table("ods_user_user_info_dic").selectExpr("id as user_id", "user_name")
+    source = orders.withColumn("_raw_status", F.col("order_status")).join(users, "user_id", "left")
+    frames = build_layers(source, ROOT / "metadata/models/uk_orders.json")
+    # Keep published names and raw status stable; aggregation uses normalized status.
+    detail = frames["dwd"].selectExpr(
+        "id as order_id", "user_id", "order_no", "pay_amount",
+        "_raw_status as order_status", "user_name", "ctime", "utime")
+    summary = frames["dws"].selectExpr(
+        "user_id", "user_orders as order_cnt", "user_paid_gbp as pay_amount")
+    # One business day produces zero or one row. Empty days still need zero metrics.
+    daily = frames["ads"].agg(
+        F.coalesce(F.max("paid_gbp"), F.lit(0)).alias("gmv"),
+        F.coalesce(F.max("pay_user_cnt"), F.lit(0)).alias("pay_user_cnt"))
+    return detail, summary, daily
+
+
+def _compare_orders(spark, biz_dt):
+    baseline = _sql_orders(spark)
+    candidate = _model_orders(spark, biz_dt)
+    for layer, left, right in zip(("DWD", "DWS", "daily ADS"), baseline, candidate):
+        if left.dtypes != right.dtypes:
+            raise ValueError(f"{biz_dt} {layer} schema mismatch: {left.dtypes} != {right.dtypes}")
+        # EXCEPT ALL is null-safe and preserves duplicate multiplicity.
+        if left.exceptAll(right).take(1) or right.exceptAll(left).take(1):
+            raise ValueError(f"{biz_dt} {layer} order model differs from SQL")
+
+
+def _run_orders(spark, lake_root, biz_dt, written, mode="sql"):
+    detail, summary, daily = _model_orders(spark, biz_dt) if mode == "model" else _sql_orders(spark)
+    summary.createOrReplaceTempView("dws_trade_user_1d")
+    daily.createOrReplaceTempView("daily_trade_metrics")
+    written.append(_write_partition(detail, lake_root, "dwd", "dwd_trade_order_detail_di", biz_dt))
+    written.append(_write_partition(summary, lake_root, "dws", "dws_trade_user_1d", biz_dt))
 
     dwt_trade = spark.sql(f"""
         select
@@ -191,11 +236,11 @@ def _run_orders(spark, lake_root, biz_dt, written):
     written.append(_write_partition(dwt_trade, lake_root, "dwt", "dwt_trade_user_td", biz_dt))
 
     ads_trade = spark.sql("""
-        select 'gmv' as metric_name, cast(coalesce(sum(pay_amount), 0) as decimal(38,6)) as metric_value
-        from dws_trade_user_1d
+        select 'gmv' as metric_name, cast(gmv as decimal(38,6)) as metric_value
+        from daily_trade_metrics
         union all
-        select 'pay_user_cnt' as metric_name, cast(count(distinct user_id) as decimal(38,6)) as metric_value
-        from dws_trade_user_1d
+        select 'pay_user_cnt' as metric_name, cast(pay_user_cnt as decimal(38,6)) as metric_value
+        from daily_trade_metrics
         union all
         select 'total_gmv' as metric_name, cast(coalesce(sum(total_pay_amount), 0) as decimal(38,6)) as metric_value
         from dwt_trade_user_td
@@ -240,7 +285,9 @@ def _order_window(spark, fs, path, root, requested):
     return start, end, markers
 
 
-def run_layers(lake_root: str, biz_dt: str, master: str = "local[2]", spark=None) -> list[str]:
+def run_layers(lake_root: str, biz_dt: str, master: str = "local[2]", spark=None, *, order_mode="sql") -> list[str]:
+    if order_mode not in ("sql", "compare", "model"):
+        raise ValueError(f"invalid order mode: {order_mode}")
     owned = spark is None
     spark = spark or create_spark("cdc-warehouse-layer-sql", master)
     spark.sparkContext.setLogLevel("WARN")
@@ -260,11 +307,17 @@ def run_layers(lake_root: str, biz_dt: str, master: str = "local[2]", spark=None
         while day <= end:
             current = day.isoformat()
             _register_inputs(spark, root, current)
-            if day == requested:
-                _run_dimensions_and_comments(spark, root, current, written)
-            _run_orders(spark, root, current, written)
+            if order_mode == "compare":
+                _compare_orders(spark, current)
+                print(f"order-model matched SQL: {current} DWD, DWS, daily ADS", flush=True)
+            else:
+                if day == requested:
+                    _run_dimensions_and_comments(spark, root, current, written)
+                _run_orders(spark, root, current, written, order_mode)
             day += timedelta(days=1)
 
+        if order_mode == "compare":
+            return []
         # Keep the earliest request until the entire cumulative chain succeeds.
         for day in sorted(markers, reverse=True):
             if not fs.delete(markers[day], False):
@@ -281,9 +334,11 @@ def main() -> None:
     parser.add_argument("--lake-root", default=DEFAULT_HDFS_ROOT)
     parser.add_argument("--biz-dt", required=True)
     parser.add_argument("--master", default="local[2]")
+    parser.add_argument("--order-mode", choices=("sql", "compare", "model"),
+                        default=os.environ.get("ORDER_LAYER_MODE", "sql"))
     args = parser.parse_args()
 
-    for path in run_layers(args.lake_root, args.biz_dt, args.master):
+    for path in run_layers(args.lake_root, args.biz_dt, args.master, order_mode=args.order_mode):
         print(f"spark-sql-layer {path}", flush=True)
 
 

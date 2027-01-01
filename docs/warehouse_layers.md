@@ -43,5 +43,32 @@ ods snapshot
   -> dwd detail facts, cleaning, degenerate dimensions
   -> dws daily subject summaries
   -> dwt topic wide tables
-  -> ads FineBI report tables
+  -> ads report tables
 ```
+
+## Order model rollout
+
+The daily job defaults to `sql`. Run the following against a stable lake after
+ODS merge, without concurrent writers. Set `LAKE_ROOT` to the local or HDFS root.
+
+```bash
+ORDER_LAYER_MODE=compare bash deploy/run_job.sh layers 2026-07-02
+ORDER_LAYER_MODE=model bash deploy/run_job.sh layers 2026-07-02
+```
+
+- `compare` is read-only. It checks SQL against [uk_orders.json](../metadata/models/uk_orders.json)
+  for every day in the order refresh window. It compares names, types and row
+  multiplicity in both directions for order detail, per-user summaries and daily
+  GMV/paying users. A mismatch fails the job. No partitions are written and
+  pending refresh markers are not consumed. Do not schedule this as the publisher.
+- `model` publishes to the existing paths. The JSON model validates order keys,
+  required fields and amounts. It normalizes status for aggregation while retaining
+  the raw status in published detail. No payments produces zero daily metrics.
+  The user join still reads the current day's user partition, not an SCD2 history.
+- Both publication modes use the same DWT and cumulative ADS SQL. Those shared
+  calculations are not independently reconciled by `compare`. Comments and
+  dimensions remain SQL. To switch back, run `ORDER_LAYER_MODE=sql` from the
+  earliest affected date and reconcile the rebuilt results.
+
+This path uses the existing Spark model executor on Parquet directories. It
+does not require a dbt project, a SQL endpoint or a second model definition.

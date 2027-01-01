@@ -17,6 +17,7 @@
     "group_by": ["dt"],
     "metrics": {
       "paid_gbp": {"op": "sum", "column": "user_paid_gbp"},
+      "pay_user_cnt": {"op": "count_distinct", "column": "user_id"},
       "paid_orders": {"op": "sum", "column": "user_orders"}
     }
   }
