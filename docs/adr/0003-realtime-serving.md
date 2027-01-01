@@ -4,6 +4,9 @@
 
 - Status: accepted
 - Date: 2026-12-31
+- Phases: 第二期 / 第三期
+- Backend: both
+- Related modules / 关联模块: `realtime/doris/`, `realtime/doris/adapter.py`, `realtime/doris/orders.sql`, `realtime/doris/README.md`, `scripts/smoke_doris.py`, `docker/docker-compose.doris.yml`, `realtime/kudu/`, `realtime/kudu/kudu_client.py`, `realtime/impala/`, `streaming/realtime_sink/`, `streaming/realtime_sink/pyspark_kafka_to_kudu.py`, `docker/docker-compose.kudu.yml`
 
 ## Context
 

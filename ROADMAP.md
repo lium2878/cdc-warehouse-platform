@@ -59,7 +59,7 @@
 ## 验收入口
 
 - [订单对账、Delta 和维度建模](examples/uk_orders/README.md)
-- [架构决策](docs/adr/)
+- [架构决策索引](docs/adr/README.md)
 - [Doris 与 Kudu 对照实验](realtime/doris/README.md)
 - [部署与快照集成测试](README.md#snapshot-integration-test)
 - [历史进度与部署记录](docs/project_progress_zh.md)
