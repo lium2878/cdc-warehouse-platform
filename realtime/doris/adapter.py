@@ -11,25 +11,74 @@ from warehouse.metadata_loader import load_table_metadata
 
 ROOT = Path(__file__).resolve().parents[2]
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+IDENT_MAX = 64  # Doris default table_name_length_limit
 TYPES = {"int": "INT", "integer": "INT", "bigint": "BIGINT", "string": "STRING",
          "double": "DOUBLE", "float": "FLOAT", "boolean": "BOOLEAN", "decimal(18,2)": "DECIMAL(18,2)",
          "date": "DATE", "timestamp": "DATETIME", "datetime": "DATETIME"}
 RESERVED = {"src_db", "src_table", "event_type", "event_ts", "event_seq"}
+SYSTEM_SCHEMAS = {"information_schema", "mysql", "__internal_schema"}
+# Doris reserved keywords cannot be used unquoted; reject them even though DDL quotes identifiers.
+DORIS_RESERVED = frozenset("""
+account_lock account_unlock add admin all alter analyze and anti append as asc auto
+backend between bigint binary binlog by cancel case cast char character clean collate
+column constraint_light_change_process create cross cube current database databases
+decommission default delete desc describe disk distinct distributed distribution div
+double drop dropp dump duplicate else enter except execute exists explain export
+extended extract false float follower following for force foreign from frontend full
+functions grant grants group having hll if in index infile inner insert install int
+integer intermediate intersect interval into is join key keys kill largeint lateral
+left like limit list load low_priority match maxvalue minus natural not null observer
+on or order outer outfile overwrite partition play preceding prepare primary procedure
+range read real rebalance references regexp release rename repair replica revoke right
+role roles row rows schemas select semi set sets show signed smallint sql_block_rule
+superuser switch sync system table tablesample tablet tablets terminated then tinyint
+to trash trim true type_cast unbounded uninstall union unique unsigned update use
+using values when where whitelist with workload write xor
+""".split())
+
+
+def _identifier(name):
+    return (isinstance(name, str) and 1 <= len(name) <= IDENT_MAX and re.fullmatch(IDENT, name)
+            and name.lower() not in DORIS_RESERVED and name.lower() not in RESERVED
+            and name.lower() not in SYSTEM_SCHEMAS)
+
+
+def _require_brokers(brokers):
+    if not isinstance(brokers, str) or not brokers or brokers != brokers.strip():
+        raise ValueError("invalid Kafka broker")
+    for broker in brokers.split(","):
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]+:[0-9]{1,5}", broker) or not 0 < int(broker.split(":")[1]) <= 65535:
+            raise ValueError("invalid Kafka broker")
+
+
+def require_fe_address(host, port):
+    if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,253}", host):
+        raise ValueError("invalid Doris FE host")
+    if isinstance(port, str):
+        if not re.fullmatch(r"[0-9]{1,5}", port):
+            raise ValueError("invalid Doris FE port")
+        port = int(port)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("invalid Doris FE port")
+    return host, port
 
 
 class DorisPlan:
     def __init__(self, source, topic, brokers="kafka:9092", database="cdc_realtime", replicas=1):
-        if not re.fullmatch(IDENT + r"\." + IDENT, source) or "__" in source:
+        if not isinstance(source, str) or source.count(".") != 1 or "__" in source:
             raise ValueError("expected database.table without double underscores")
-        if not re.fullmatch(IDENT, database) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,249}", topic):
+        db, table = source.split(".")
+        if not _identifier(db) or not _identifier(table):
+            raise ValueError("expected database.table without double underscores")
+        if not _identifier(database) or not isinstance(topic, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,249}", topic):
             raise ValueError("invalid target database or topic")
-        for broker in brokers.split(","):
-            if not re.fullmatch(r"[a-zA-Z0-9_.-]+:[0-9]{1,5}", broker) or not 0 < int(broker.split(":")[1]) <= 65535:
-                raise ValueError("invalid Kafka broker")
+        _require_brokers(brokers)
         if type(replicas) is not int or not 1 <= replicas <= 32767:
             raise ValueError("invalid replication factor")
+        view = source.replace(".", "__")
+        if any(len(name) > IDENT_MAX for name in (view, view + "__state", "load_" + view)):
+            raise ValueError("expected database.table without double underscores")
         meta = load_table_metadata(ROOT / "metadata/tables" / (source + ".json"))
-        db, table = source.split(".")
         if (db, table) != (meta["source_database"], meta["source_table"]):
             raise ValueError("metadata does not match source")
         rules = json.loads((ROOT / "metadata/rules/sensitive_columns.json").read_text())
@@ -126,8 +175,9 @@ def main():
     if args.mode == "preview":
         print(";\n".join([f"CREATE DATABASE IF NOT EXISTS `{plan.database}`", f"USE `{plan.database}`"] + plan.statements) + ";")
         return
+    host, port = require_fe_address(os.getenv("DORIS_HOST", "127.0.0.1"), os.getenv("DORIS_PORT", "19030"))
     import pymysql
-    with closing(pymysql.connect(host=os.getenv("DORIS_HOST", "127.0.0.1"), port=int(os.getenv("DORIS_PORT", "19030")),
+    with closing(pymysql.connect(host=host, port=port,
                                  user=os.getenv("DORIS_USER", "root"), password=os.getenv("DORIS_PASSWORD", ""),
                                  connect_timeout=4, read_timeout=15, cursorclass=pymysql.cursors.DictCursor)) as conn:
         with conn.cursor() as cursor:
