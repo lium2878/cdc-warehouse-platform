@@ -4,6 +4,8 @@
 
 - Status: accepted
 - Date: 2026-12-31
+- Phases: 第二期 / 第三期
+- Backend: both
 
 ## Context
 
