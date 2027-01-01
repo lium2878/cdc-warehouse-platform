@@ -11,25 +11,62 @@ from warehouse.metadata_loader import load_table_metadata
 
 ROOT = Path(__file__).resolve().parents[2]
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+IDENT_MAX = 64  # Doris default table_name_length_limit
 TYPES = {"int": "INT", "integer": "INT", "bigint": "BIGINT", "string": "STRING",
          "double": "DOUBLE", "float": "FLOAT", "boolean": "BOOLEAN", "decimal(18,2)": "DECIMAL(18,2)",
          "date": "DATE", "timestamp": "DATETIME", "datetime": "DATETIME"}
 RESERVED = {"src_db", "src_table", "event_type", "event_ts", "event_seq"}
+SYSTEM_SCHEMAS = {"information_schema", "mysql", "__internal_schema"}
+
+
+def _identifier(name):
+    return isinstance(name, str) and 1 <= len(name) <= IDENT_MAX and re.fullmatch(IDENT, name)
+
+
+def _database_name(name):
+    return _identifier(name) and name.lower() not in SYSTEM_SCHEMAS
+
+
+def quote_ident(name):
+    return "`" + name.replace("`", "``") + "`"
+
+
+def _require_brokers(brokers):
+    if not isinstance(brokers, str) or not brokers or brokers != brokers.strip():
+        raise ValueError("invalid Kafka broker")
+    for broker in brokers.split(","):
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]+:[0-9]{1,5}", broker) or not 0 < int(broker.split(":")[1]) <= 65535:
+            raise ValueError("invalid Kafka broker")
+
+
+def require_fe_address(host, port):
+    if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,253}", host):
+        raise ValueError("invalid Doris FE host")
+    if isinstance(port, str):
+        if not re.fullmatch(r"[0-9]{1,5}", port):
+            raise ValueError("invalid Doris FE port")
+        port = int(port)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("invalid Doris FE port")
+    return host, port
 
 
 class DorisPlan:
     def __init__(self, source, topic, brokers="kafka:9092", database="cdc_realtime", replicas=1):
-        if not re.fullmatch(IDENT + r"\." + IDENT, source) or "__" in source:
+        if not isinstance(source, str) or source.count(".") != 1 or "__" in source:
             raise ValueError("expected database.table without double underscores")
-        if not re.fullmatch(IDENT, database) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,249}", topic):
+        db, table = source.split(".")
+        if not _database_name(db) or not _identifier(table):
+            raise ValueError("expected database.table without double underscores")
+        if not _database_name(database) or not isinstance(topic, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,249}", topic):
             raise ValueError("invalid target database or topic")
-        for broker in brokers.split(","):
-            if not re.fullmatch(r"[a-zA-Z0-9_.-]+:[0-9]{1,5}", broker) or not 0 < int(broker.split(":")[1]) <= 65535:
-                raise ValueError("invalid Kafka broker")
+        _require_brokers(brokers)
         if type(replicas) is not int or not 1 <= replicas <= 32767:
             raise ValueError("invalid replication factor")
+        view = source.replace(".", "__")
+        if any(len(name) > IDENT_MAX for name in (view, view + "__state", "load_" + view)):
+            raise ValueError("expected database.table without double underscores")
         meta = load_table_metadata(ROOT / "metadata/tables" / (source + ".json"))
-        db, table = source.split(".")
         if (db, table) != (meta["source_database"], meta["source_table"]):
             raise ValueError("metadata does not match source")
         rules = json.loads((ROOT / "metadata/rules/sensitive_columns.json").read_text())
@@ -47,17 +84,17 @@ class DorisPlan:
         self.state = self.view + "__state"
         self.job = "load_" + self.view
         self.names = keys + [c for c in fields if c not in keys]
-        columns = ", ".join(f"`{c}`" for c in self.names)
-        pk = ", ".join(f"`{k}`" for k in keys)
+        columns = ", ".join(quote_ident(c) for c in self.names)
+        pk = ", ".join(quote_ident(k) for k in keys)
         definitions = ",\n  ".join(
-            f"`{c}` {TYPES[fields[c]]}" + (" NOT NULL" if c in keys or c == version else "")
+            f"{quote_ident(c)} {TYPES[fields[c]]}" + (" NOT NULL" if c in keys or c == version else "")
             for c in self.names)
         paths = json.dumps(["$.database", "$.table", "$.type", "$.ts"] + ["$.data." + c for c in self.names])
-        view = f"""CREATE VIEW `{self.view}` AS SELECT {columns}, event_ts
-FROM `{self.state}` WHERE event_type <> 'delete'"""
-        job = f"""CREATE ROUTINE LOAD {self.job} ON `{self.state}`
+        view = f"""CREATE VIEW {quote_ident(self.view)} AS SELECT {columns}, event_ts
+FROM {quote_ident(self.state)} WHERE event_type <> 'delete'"""
+        job = f"""CREATE ROUTINE LOAD {quote_ident(self.job)} ON {quote_ident(self.state)}
 COLUMNS (src_db, src_table, event_type, event_ts, {columns},
-  event_seq = CAST(`{version}` AS BIGINT) * 4 +
+  event_seq = CAST({quote_ident(version)} AS BIGINT) * 4 +
     CASE event_type WHEN 'delete' THEN 3 WHEN 'update' THEN 2
       WHEN 'insert' THEN 1 WHEN 'bootstrap-insert' THEN 1 ELSE NULL END),
 PRECEDING FILTER src_db = '{db}' AND src_table = '{table}'
@@ -65,7 +102,7 @@ PROPERTIES ("format"="json", "jsonpaths"='{paths}', "max_batch_interval"="5",
             "max_error_number"="0", "strict_mode"="true")
 FROM KAFKA ("kafka_broker_list"="{brokers}", "kafka_topic"="{topic}",
             "property.kafka_default_offsets"="OFFSET_BEGINNING")"""
-        ddl = f"""CREATE TABLE `{self.state}` (
+        ddl = f"""CREATE TABLE {quote_ident(self.state)} (
   {definitions},
   event_ts BIGINT NOT NULL, event_type VARCHAR(32) NOT NULL, event_seq BIGINT NOT NULL
 ) UNIQUE KEY({pk})
@@ -84,12 +121,12 @@ PROPERTIES ("replication_num"="{replicas}", "enable_unique_key_merge_on_write"="
         return jobs[0] if jobs else None
 
     def apply(self, cursor):
-        cursor.execute(f"CREATE DATABASE IF NOT EXISTS `{self.database}`")
-        cursor.execute(f"USE `{self.database}`")
+        cursor.execute(f"CREATE DATABASE IF NOT EXISTS {quote_ident(self.database)}")
+        cursor.execute(f"USE {quote_ident(self.database)}")
         cursor.execute("SHOW TABLES")
         tables = {next(iter(row.values())) for row in cursor.fetchall()}
         if self.state in tables:
-            cursor.execute(f"SHOW CREATE TABLE `{self.state}`")
+            cursor.execute(f"SHOW CREATE TABLE {quote_ident(self.state)}")
             if "cdc:" + self.signature not in str(cursor.fetchone()):
                 raise ValueError("existing state has a different plan; migrate explicitly")
         elif self.view in tables:
@@ -102,11 +139,11 @@ PROPERTIES ("replication_num"="{replicas}", "enable_unique_key_merge_on_write"="
             cursor.execute(self.statements[2])
 
     def status(self, cursor):
-        cursor.execute(f"USE `{self.database}`")
+        cursor.execute(f"USE {quote_ident(self.database)}")
         job = self.current_job(cursor) or {}
         stats = json.loads(job.get("Statistic") or "{}")
-        columns = ", ".join(f"`{name}`" for name in self.names)
-        cursor.execute(f"SELECT {columns}, event_ts FROM `{self.view}` ORDER BY event_ts DESC LIMIT 10")
+        columns = ", ".join(quote_ident(name) for name in self.names)
+        cursor.execute(f"SELECT {columns}, event_ts FROM {quote_ident(self.view)} ORDER BY event_ts DESC LIMIT 10")
         rows = list(cursor.fetchall())
         while rows and len(json.dumps(rows, default=str)) > 12000:
             rows.pop()
@@ -124,10 +161,12 @@ def main():
     plan = DorisPlan(args.source, os.getenv("DORIS_TOPIC", ""), os.getenv("DORIS_BROKERS", "kafka:9092"),
                      os.getenv("DORIS_DATABASE", "cdc_realtime"), int(os.getenv("DORIS_REPLICAS", "1")))
     if args.mode == "preview":
-        print(";\n".join([f"CREATE DATABASE IF NOT EXISTS `{plan.database}`", f"USE `{plan.database}`"] + plan.statements) + ";")
+        print(";\n".join([f"CREATE DATABASE IF NOT EXISTS {quote_ident(plan.database)}",
+                          f"USE {quote_ident(plan.database)}"] + plan.statements) + ";")
         return
+    host, port = require_fe_address(os.getenv("DORIS_HOST", "127.0.0.1"), os.getenv("DORIS_PORT", "19030"))
     import pymysql
-    with closing(pymysql.connect(host=os.getenv("DORIS_HOST", "127.0.0.1"), port=int(os.getenv("DORIS_PORT", "19030")),
+    with closing(pymysql.connect(host=host, port=port,
                                  user=os.getenv("DORIS_USER", "root"), password=os.getenv("DORIS_PASSWORD", ""),
                                  connect_timeout=4, read_timeout=15, cursorclass=pymysql.cursors.DictCursor)) as conn:
         with conn.cursor() as cursor:
