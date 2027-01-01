@@ -21,21 +21,39 @@ class IngestionControlTest(unittest.TestCase):
         self.assertNotEqual(masked["data"]["email"], "user@example.com")
 
     def test_delay_gate(self) -> None:
+        from warehouse.business_time import day_close_epoch
         with tempfile.TemporaryDirectory() as tmp:
-            write_progress(tmp, "db", "tbl", int(time.time()), "2026-07-06")
-            allowed, reason = can_merge(Path(tmp), "db", "tbl", 60)
+            checkpoint = Path(tmp) / "checkpoint"
+            (checkpoint / "commits").mkdir(parents=True)
+            (checkpoint / "offsets").mkdir()
+            (checkpoint / "commits" / "1").write_text("v1\n")
+            (checkpoint / "offsets" / "1").write_text('v1\n{}\n{"cdc":{"0":4,"1":0}}\n')
+            write_progress(tmp, "db", "tbl", 100, "2026-07-06")
+            bounds = lambda *_: {0: {"earliest": 0, "end": 4}, 1: {"earliest": 0, "end": 0}}
+            closed = day_close_epoch("2026-07-06") + 60
+            allowed, reason = can_merge(
+                Path(tmp), "db", "tbl", 60, closed, require_committed=True, after_day="2026-07-06",
+                checkpoint=str(checkpoint), bootstrap_servers="unused", topic="cdc", bounds_reader=bounds,
+            )
             self.assertTrue(allowed, reason)
 
     def test_only_committed_progress_can_open_production_gate(self):
+        from warehouse.business_time import day_close_epoch
         with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "checkpoint"
+            (checkpoint / "commits").mkdir(parents=True)
+            (checkpoint / "offsets").mkdir()
+            (checkpoint / "commits" / "1").write_text("v1\n")
+            (checkpoint / "offsets" / "1").write_text('v1\n{}\n{"cdc":{"0":4}}\n')
+            bounds = lambda *_: {0: {"earliest": 0, "end": 4}}
+            closed = day_close_epoch("1970-01-01") + 30
             path = Path(tmp) / "db.tbl.json"
             path.write_text('{"latest_event_ts": 201}')
-            self.assertFalse(can_merge(tmp, "db", "tbl", 30, 202, require_committed=True)[0])
+            kwargs = dict(checkpoint=str(checkpoint), bootstrap_servers="unused", topic="cdc", bounds_reader=bounds)
+            self.assertFalse(can_merge(tmp, "db", "tbl", 30, closed, require_committed=True, after_day="1970-01-01", **kwargs)[0])
             write_progress(tmp, "db", "tbl", 200, "1970-01-01")
-            self.assertFalse(can_merge(tmp, "db", "tbl", 30, 202, after_day="1970-01-01")[0])
-            self.assertTrue(can_merge(tmp, "db", "tbl", 30, 202, after_day="1969-12-31")[0])
+            self.assertTrue(can_merge(tmp, "db", "tbl", 30, closed, require_committed=True, after_day="1970-01-01", **kwargs)[0])
             write_progress(tmp, "db", "tbl", 100, "1970-01-01")
-            self.assertTrue(can_merge(tmp, "db", "tbl", 30, 202, require_committed=True)[0])
             self.assertEqual(json.loads(path.read_text())["latest_event_ts"], 200)
 
     def test_field_alter_sql(self) -> None:

@@ -36,6 +36,19 @@ Single writer per table, local filesystem or HDFS only. No concurrent bootstrap,
 4. A single legacy `_previous_<date>_<run>` can restore a missing partition. Ambiguous backups require manual inspection. Do not delete hidden directories to bypass an error.
 5. Reconcile keys, versions, tombstones and amounts before resuming dependent jobs. Recovery does not automatically replay missed event days or rebuild downstream history.
 
+## Kafka partition gate
+
+Committed offsets come from the Spark sink checkpoint. Earliest and end offsets come from Kafka. A business day is complete only when every topic partition is caught up and the day has closed in the configured business time zone. The default zone is `Europe/London`. Set `BUSINESS_TIMEZONE` when an existing lake was partitioned in another zone.
+
+Opt-in Kafka acceptance:
+
+```bash
+docker compose -f docker/docker-compose.yml up -d zookeeper kafka
+RUN_KAFKA_GATE=1 python3 scripts/smoke_kafka_partition_gate.py
+```
+
+The script creates one UUID topic and deletes only that topic.
+
 ## HDFS SIGKILL acceptance
 
 Opt-in. Start the repo HDFS services, then run:

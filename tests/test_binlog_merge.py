@@ -62,7 +62,7 @@ class BinlogMergeTest(unittest.TestCase):
             self.assertEqual(partitions[0], "2026-07-06")
 
             (metadata_root / "ignored.json").write_text("invalid")
-            args = (metadata_root, root / "lake", "2026-07-06", root / "progress", 9999999999)
+            args = (metadata_root, root / "lake", "2026-07-06", root / "progress", 0)
             with self.assertRaisesRegex(ValueError, "unknown merge source"):
                 run_daily_merge(*args, source="bad.source")
             with patch("scripts.spark_sql_ods_merge_daily.run_pyspark_merge") as merge:
@@ -71,7 +71,21 @@ class BinlogMergeTest(unittest.TestCase):
                     run_daily_merge(*args, source=source)
                 merge.assert_not_called()
                 write_progress(root / "progress", "basiccomment", "avatar_commentbatchsource", 100, "2026-07-07")
-                messages = run_daily_merge(*args, source=source)
+                checkpoint = root / "checkpoint"
+                (checkpoint / "commits").mkdir(parents=True)
+                (checkpoint / "offsets").mkdir()
+                (checkpoint / "commits" / "1").write_text("v1\n")
+                (checkpoint / "offsets" / "1").write_text('v1\n{}\n{"cdc.incremental.binlog":{"0":1}}\n')
+                env = {
+                    "SPARK_STREAMING_CHECKPOINT": str(checkpoint),
+                    "KAFKA_BOOTSTRAP_SERVERS": "unused",
+                    "KAFKA_TOPIC": "cdc.incremental.binlog",
+                }
+                bounds = {"cdc.incremental.binlog": None}
+                def fake_bounds(servers, topic):
+                    return {0: {"earliest": 0, "end": 1}}
+                with patch.dict("os.environ", env), patch("warehouse.kafka_offsets.live_partition_bounds", fake_bounds):
+                    messages = run_daily_merge(*args, source=source)
                 self.assertEqual(len(messages), 1)
                 merge.assert_called_once_with(str(metadata_path), str(root / "lake"), "2026-07-06",
                                               audit_root="data/ops/merge_audit", backup_root=None)

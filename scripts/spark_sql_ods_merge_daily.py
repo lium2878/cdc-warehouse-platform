@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +16,8 @@ DEFAULT_HDFS_ROOT = "hdfs://localhost:8020/warehouse"
 
 
 def default_biz_dt() -> str:
-    return (datetime.now(timezone(timedelta(hours=8))).date() - timedelta(days=1)).isoformat()
+    from warehouse.business_time import previous_business_day
+    return previous_business_day()
 
 
 def binlog_partitions(metadata_path: Path, lake_root: str | Path) -> list[str]:
@@ -61,6 +61,7 @@ def run_one_merge(
     backup_root: str | None = None,
 ) -> str:
     metadata = load_table_metadata(metadata_path)
+    import os
     allowed, reason = can_merge(
         progress_root,
         metadata["source_database"],
@@ -68,6 +69,9 @@ def run_one_merge(
         max_delay_seconds,
         require_committed=True,
         after_day=process_dt,
+        checkpoint=os.environ.get("SPARK_STREAMING_CHECKPOINT"),
+        bootstrap_servers=os.environ.get("KAFKA_BOOTSTRAP_SERVERS"),
+        topic=os.environ.get("KAFKA_TOPIC", "cdc.incremental.binlog"),
     )
     if not allowed:
         raise RuntimeError(f"delay gate blocked {metadata['source_database']}.{metadata['source_table']}: {reason}")

@@ -69,8 +69,17 @@ def _check_field_drift(store, notifier, metadata_path: Path, database: str, tabl
     )
 
 
-def _check_delay(store, notifier, progress_root: str, database: str, table: str, max_delay: int) -> None:
-    allowed, reason = can_merge(progress_root, database, table, max_delay)
+def _check_delay(store, notifier, progress_root: str, database: str, table: str, max_delay: int, biz_dt: str) -> None:
+    from warehouse.kafka_offsets import RetentionGapError
+    try:
+        allowed, reason = can_merge(
+            progress_root, database, table, max_delay, require_committed=True, after_day=biz_dt,
+            checkpoint=os.environ.get("SPARK_STREAMING_CHECKPOINT"),
+            bootstrap_servers=os.environ.get("KAFKA_BOOTSTRAP_SERVERS"),
+            topic=os.environ.get("KAFKA_TOPIC", "cdc.incremental.binlog"),
+        )
+    except RetentionGapError as exc:
+        allowed, reason = False, str(exc)
     _record(store, notifier, "delay", database, table, allowed, reason)
 
 
@@ -194,7 +203,8 @@ def run_suite(
     lake_root: str | None = None,
     master: str | None = None,
 ) -> None:
-    biz_dt = biz_dt or os.environ.get("BIZ_DT") or (date.today() - timedelta(days=1)).isoformat()
+    from warehouse.business_time import previous_business_day
+    biz_dt = biz_dt or os.environ.get("BIZ_DT") or previous_business_day()
     lake_root = lake_root or os.environ.get("LAKE_ROOT", "data/lake")
     master = master or os.environ.get("SPARK_MASTER", "local[2]")
     progress_root = os.environ.get("PROGRESS_ROOT", "data/progress")
@@ -210,7 +220,7 @@ def run_suite(
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             database = metadata["source_database"]
             table = metadata["source_table"]
-            _check_delay(store, notifier, progress_root, database, table, max_delay)
+            _check_delay(store, notifier, progress_root, database, table, max_delay, biz_dt)
             _check_field_drift(store, notifier, metadata_path, database, table)
             _check_ods_data(spark, store, notifier, metadata, lake_root, biz_dt, rules, special_rules)
         _check_row_counts(spark, store, notifier, lake_root, biz_dt, rules)
