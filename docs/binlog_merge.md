@@ -35,3 +35,16 @@ Single writer per table, local filesystem or HDFS only. No concurrent bootstrap,
 3. Before reading ODS, the writer rolls back `_pending_<run>`. Old versions are restored from `old_<date>`, including tombstones. A `new_<date>` marker means the partition did not exist before publication. Renaming the journal to `_committed_<run>` commits the batch; only cleanup remains. Unpublished staging directories are discarded.
 4. A single legacy `_previous_<date>_<run>` can restore a missing partition. Ambiguous backups require manual inspection. Do not delete hidden directories to bypass an error.
 5. Reconcile keys, versions, tombstones and amounts before resuming dependent jobs. Recovery does not automatically replay missed event days or rebuild downstream history.
+
+## HDFS SIGKILL acceptance
+
+Opt-in. Start the repo HDFS services, then run:
+
+```bash
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.hive.yml up -d hdfs-namenode hdfs-datanode
+RUN_HDFS_RECOVERY=1 python3 scripts/smoke_hdfs_publish_recovery.py
+```
+
+The script requires `RUN_HDFS_RECOVERY=1`, including in worker processes. It creates one UUID directory under `hdfs://hdfs-namenode:8020/warehouse/hdfs_recovery_test` and deletes only that directory after checking the owner marker. It does not delete the test root or any other warehouse path.
+
+Fault injection uses `unittest.mock.patch` in the acceptance subprocess only. Production publication code does not read a test switch. The kill points are: after `_pending` is created, after an old partition is moved into pending and before its stage directory is published, midway through a multi-partition swap, after `_committed`, and after a partial delete inside `_committed`. After an explicit `recover` and before the merge is rerun, an uncommitted publish must match the pre-publish snapshot, a committed publish must match the post-publish snapshot, and `_pending`, `_committed` and `_stage` directories must be gone. The same check runs after recovery is interrupted. Only then is the merge rerun and compared with the uninterrupted baseline for primary keys, versions, delete markers and amounts. This suite is not in default CI because it needs Docker HDFS.
