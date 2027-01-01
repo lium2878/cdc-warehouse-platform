@@ -6,6 +6,7 @@
 - Date: 2026-12-31
 - Phases: 第一期 / 第二期 / 第三期
 - Backend: both
+- Related modules / 关联模块: `metadata/`, `warehouse/metadata_loader.py`, `warehouse/model.py`, `warehouse/sdk.py`, `ingestion/`, `streaming/offline_sink/`, `warehouse/jobs/pyspark_ods_merge.py`, `warehouse/sql/`, `warehouse/storage/`, `warehouse/scheduler/dolphinscheduler/`, `docker/`, `platform/springboot-admin/`, `realtime/doris/`, `realtime/kudu/`, `realtime/impala/`, `streaming/realtime_sink/`, `docs/finebi_mapping.md`, `monitors/notifier.py`
 
 ## Context
 
