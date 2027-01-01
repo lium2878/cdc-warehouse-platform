@@ -1,24 +1,45 @@
 """SIGKILL the PySpark ODS merge on real HDFS and check publication recovery.
 
-Opt-in. Requires the repo Docker HDFS services and PySpark. Not part of default CI.
+Opt-in. Requires RUN_HDFS_RECOVERY=1, the repo Docker HDFS services, and PySpark.
+Not part of default CI. Fault injection stays in this process via unittest.mock.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
+import signal
 import subprocess
 import sys
-import time
+import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-LAKE = os.environ.get("HDFS_RECOVERY_LAKE", "hdfs://hdfs-namenode:8020/warehouse/hdfs_recovery")
+TEST_ROOT = "hdfs://hdfs-namenode:8020/warehouse/hdfs_recovery_test"
+OWNER_FILE = "_hdfs_recovery_owner"
 META = "metadata/tables/trade.order_info.json"
 EVENTS = ROOT / "examples/uk_orders/events.jsonl"
 DAYS = ["2026-07-01", "2026-07-02", "2026-07-03"]
 KILL_DAY = "2026-07-02"
+TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
+UNCOMMITTED = ("after_pending", "after_old_moved", "mid_swap")
+COMMITTED = ("after_committed", "partial_cleanup")
+
+
+def require_enabled():
+    if os.environ.get("RUN_HDFS_RECOVERY") != "1":
+        raise SystemExit("set RUN_HDFS_RECOVERY=1 to run the HDFS recovery acceptance")
+
+
+def run_lake():
+    lake = os.environ.get("HDFS_RECOVERY_LAKE", "")
+    token = os.environ.get("HDFS_RECOVERY_TOKEN", "")
+    if not TOKEN_RE.fullmatch(token) or lake != f"{TEST_ROOT}/{token}":
+        raise SystemExit("worker lake path is not the UUID directory created for this run")
+    return lake, token
 
 
 def hdfs_ready():
@@ -43,31 +64,78 @@ def fs_for(spark, path):
     return target.getFileSystem(spark._jsc.hadoopConfiguration()), jpath
 
 
-def reset_ods(spark):
-    fs, jpath = fs_for(spark, LAKE)
-    ods = jpath(f"{LAKE}/ods")
-    if fs.exists(ods):
-        fs.delete(ods, True)
+def write_text(fs, jpath, path, text):
+    stream = fs.create(jpath(path), True)
+    try:
+        stream.writeBytes(text)
+    finally:
+        stream.close()
 
 
-def ingest(spark):
+def read_text(fs, jpath, path):
+    stream = fs.open(jpath(path))
+    try:
+        value = stream.readLine()
+        if stream.readLine() is not None:
+            raise SystemExit(f"unexpected extra line in {path}")
+        return value
+    finally:
+        stream.close()
+
+
+def assert_owned(spark, lake, token):
+    if lake != f"{TEST_ROOT}/{token}" or not TOKEN_RE.fullmatch(token):
+        raise SystemExit(f"refusing path outside this run: {lake}")
+    fs, jpath = fs_for(spark, lake)
+    marker = f"{lake}/{OWNER_FILE}"
+    if not fs.exists(jpath(marker)) or read_text(fs, jpath, marker) != token:
+        raise SystemExit(f"run directory is not owned by this acceptance: {lake}")
+
+
+def create_run_dir(spark):
+    token = uuid.uuid4().hex
+    lake = f"{TEST_ROOT}/{token}"
+    fs, jpath = fs_for(spark, TEST_ROOT)
+    if not fs.exists(jpath(TEST_ROOT)) and not fs.mkdirs(jpath(TEST_ROOT)):
+        raise SystemExit(f"cannot create test root {TEST_ROOT}")
+    if fs.exists(jpath(lake)):
+        raise SystemExit(f"run directory already exists: {lake}")
+    if not fs.mkdirs(jpath(lake)):
+        raise SystemExit(f"cannot create {lake}")
+    write_text(fs, jpath, f"{lake}/{OWNER_FILE}", token)
+    return lake, token
+
+
+def cleanup_run(spark, lake, token):
+    assert_owned(spark, lake, token)
+    fs, jpath = fs_for(spark, lake)
+    if lake.rstrip("/") == TEST_ROOT or not fs.delete(jpath(lake), True):
+        raise SystemExit(f"cannot remove owned run directory {lake}")
+
+
+def reset_ods(spark, lake, token):
+    assert_owned(spark, lake, token)
+    fs, jpath = fs_for(spark, lake)
+    ods = jpath(f"{lake}/ods")
+    if fs.exists(ods) and not fs.delete(ods, True):
+        raise SystemExit(f"cannot reset {ods}")
+
+
+def ingest(spark, lake, token):
     from streaming.offline_sink.pyspark_kafka_to_hdfs import run_local_file_batch
 
-    fs, jpath = fs_for(spark, LAKE)
-    root = jpath(LAKE)
-    if fs.exists(root):
-        fs.delete(root, True)
-    run_local_file_batch(str(EVENTS), LAKE, sensitive_rules=None, spark=spark)
+    assert_owned(spark, lake, token)
+    run_local_file_batch(str(EVENTS), lake, sensitive_rules=None, spark=spark)
 
 
-def merge_day(spark, day):
+def merge_day(spark, lake, day):
     from warehouse.jobs.pyspark_ods_merge import run_pyspark_merge
 
-    run_pyspark_merge(META, LAKE, day, audit_root=None, spark=spark)
+    run_pyspark_merge(META, lake, day, audit_root=None, spark=spark)
 
 
-def snapshot(spark):
-    base = f"{LAKE}/ods/db=trade/table=order_info"
+def snapshot(spark, lake):
+    base = f"{lake}/ods/db=trade/table=order_info"
     fs, jpath = fs_for(spark, base)
     live, deleted = [], []
     if not fs.exists(jpath(base)):
@@ -77,8 +145,7 @@ def snapshot(spark):
         if not name.startswith("dt="):
             continue
         dt = name[3:]
-        rows = spark.read.parquet(f"{base}/{name}").collect()
-        for row in rows:
+        for row in spark.read.parquet(f"{base}/{name}").collect():
             live.append([int(row.id), int(row.ver), f"{float(row.pay_amount):.2f}", row.order_status, dt])
         deleted_path = jpath(f"{base}/{name}/_deleted")
         if fs.exists(deleted_path):
@@ -87,52 +154,93 @@ def snapshot(spark):
     return {"live": sorted(live), "deleted": sorted(deleted)}
 
 
-def run_worker(day, kill_at=None):
+def leftovers(spark, lake):
+    base = f"{lake}/ods/db=trade/table=order_info"
+    fs, jpath = fs_for(spark, base)
+    if not fs.exists(jpath(base)):
+        return []
+    names = []
+    for item in fs.listStatus(jpath(base)):
+        name = item.getPath().getName()
+        if name.startswith(("_pending_", "_committed_", "_stage_")):
+            names.append(name)
+    return sorted(names)
+
+
+def install_fault(point):
+    from warehouse.storage import partition_publish as pub
+
+    real_rename = pub._rename
+    real_remove = pub._remove
+    swapped = {"count": 0}
+
+    def kill():
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    def rename(fs, src, dst):
+        src_name, dst_name = str(src), str(dst)
+        if point == "after_pending":
+            kill()
+        real_rename(fs, src, dst)
+        if point == "after_old_moved" and "/_pending_" in dst_name and "/old_" in dst_name:
+            kill()
+        if point == "mid_swap" and "/_stage_" in src_name and "/dt=" in dst_name:
+            swapped["count"] += 1
+            if swapped["count"] == 1:
+                kill()
+        if point == "after_committed" and "/_pending_" in src_name and "/_committed_" in dst_name:
+            kill()
+        if point == "during_recovery" and "/_pending_" in src_name and "/old_" in src_name and "/dt=" in dst_name:
+            kill()
+
+    def remove(fs, path):
+        name = str(path).rstrip("/").rsplit("/", 1)[-1]
+        if point == "partial_cleanup" and name.startswith("_committed_"):
+            children = list(fs.listStatus(path) or [])
+            if not children:
+                raise SystemExit("committed journal has no child to partially delete")
+            if not fs.delete(children[0].getPath(), True):
+                raise SystemExit(f"cannot partially delete {children[0].getPath()}")
+            kill()
+        real_remove(fs, path)
+
+    return patch.object(pub, "_rename", rename), patch.object(pub, "_remove", remove)
+
+
+def worker_env(lake, token, kill_at=None):
     env = os.environ.copy()
+    env["RUN_HDFS_RECOVERY"] = "1"
+    env["HDFS_RECOVERY_LAKE"] = lake
+    env["HDFS_RECOVERY_TOKEN"] = token
     env["PYSPARK_PYTHON"] = sys.executable
     env["SPARK_LOCAL_IP"] = "127.0.0.1"
+    env.pop("CDC_PUBLISH_KILL_AT", None)
     if kill_at:
-        env["CDC_PUBLISH_KILL_AT"] = kill_at
+        env["HDFS_RECOVERY_KILL"] = kill_at
     else:
-        env.pop("CDC_PUBLISH_KILL_AT", None)
+        env.pop("HDFS_RECOVERY_KILL", None)
+    return env
+
+
+def run_worker(lake, token, day, kill_at=None):
     completed = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--worker-merge", day],
-        cwd=ROOT, env=env,
+        cwd=ROOT, env=worker_env(lake, token, kill_at),
     )
     return completed.returncode
 
 
-def run_recover(kill_at=None):
-    env = os.environ.copy()
-    env["PYSPARK_PYTHON"] = sys.executable
-    env["SPARK_LOCAL_IP"] = "127.0.0.1"
-    if kill_at:
-        env["CDC_PUBLISH_KILL_AT"] = kill_at
-    else:
-        env.pop("CDC_PUBLISH_KILL_AT", None)
+def run_recover(lake, token, kill_at=None):
     completed = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--worker-recover"],
-        cwd=ROOT, env=env,
+        cwd=ROOT, env=worker_env(lake, token, kill_at),
     )
     return completed.returncode
 
 
-def prepare_before_kill(spark):
-    reset_ods(spark)
-    merge_day(spark, "2026-07-01")
-
-
-def finish_after_recovery(spark):
-    merge_day(spark, "2026-07-02")
-    merge_day(spark, "2026-07-03")
-    return snapshot(spark)
-
-
-def baseline(spark):
-    reset_ods(spark)
-    for day in DAYS:
-        merge_day(spark, day)
-    return snapshot(spark)
+def expect_kill(label, code):
+    if code not in (-9, 137):
+        raise SystemExit(f"{label}: expected SIGKILL, got exit {code}")
 
 
 def assert_same(label, actual, expected):
@@ -141,90 +249,149 @@ def assert_same(label, actual, expected):
     print(f"PASS {label}", flush=True)
 
 
+def assert_recovered(spark, lake, label, expected):
+    assert_same(label, snapshot(spark, lake), expected)
+    left = leftovers(spark, lake)
+    if left:
+        raise SystemExit(f"{label}: journals or staging directories remain: {left}")
+    print(f"PASS {label}_cleaned", flush=True)
+
+
+def prepare_before_kill(spark, lake, token):
+    reset_ods(spark, lake, token)
+    merge_day(spark, lake, "2026-07-01")
+
+
+def finish_after_recovery(spark, lake):
+    merge_day(spark, lake, "2026-07-02")
+    merge_day(spark, lake, "2026-07-03")
+    return snapshot(spark, lake)
+
+
+def reference_snapshots(spark, lake, token):
+    reset_ods(spark, lake, token)
+    merge_day(spark, lake, "2026-07-01")
+    before = snapshot(spark, lake)
+    merge_day(spark, lake, "2026-07-02")
+    after_day2 = snapshot(spark, lake)
+    merge_day(spark, lake, "2026-07-03")
+    full = snapshot(spark, lake)
+    if not full["live"] or not full["deleted"] or before == after_day2:
+        raise SystemExit(f"reference snapshots are incomplete: {before} {after_day2} {full}")
+    return before, after_day2, full
+
+
 def worker_merge(day):
+    require_enabled()
+    lake, token = run_lake()
     spark = spark_session()
     try:
-        merge_day(spark, day)
+        assert_owned(spark, lake, token)
+        point = os.environ.get("HDFS_RECOVERY_KILL")
+        if point:
+            rename_patch, remove_patch = install_fault(point)
+            with rename_patch, remove_patch:
+                merge_day(spark, lake, day)
+        else:
+            merge_day(spark, lake, day)
     finally:
         spark.stop()
 
 
 def worker_recover():
+    require_enabled()
+    lake, token = run_lake()
     spark = spark_session()
     try:
+        assert_owned(spark, lake, token)
         from warehouse.storage.partition_publish import recover
 
-        base = f"{LAKE}/ods/db=trade/table=order_info"
+        base = f"{lake}/ods/db=trade/table=order_info"
         fs, jpath = fs_for(spark, base)
-        recover(fs, jpath, base, "order_info")
+        point = os.environ.get("HDFS_RECOVERY_KILL")
+        if point:
+            rename_patch, remove_patch = install_fault(point)
+            with rename_patch, remove_patch:
+                recover(fs, jpath, base, "order_info")
+        else:
+            recover(fs, jpath, base, "order_info")
     finally:
         spark.stop()
 
 
 def main():
+    require_enabled()
     if len(sys.argv) >= 3 and sys.argv[1] == "--worker-merge":
         worker_merge(sys.argv[2])
         return
     if len(sys.argv) == 2 and sys.argv[1] == "--worker-recover":
         worker_recover()
         return
+    if len(sys.argv) != 1:
+        raise SystemExit("usage: RUN_HDFS_RECOVERY=1 python3 scripts/smoke_hdfs_publish_recovery.py")
 
     hdfs_ready()
     spark = spark_session()
+    lake = token = None
     try:
-        ingest(spark)
-        expected = baseline(spark)
-        if not expected["live"] or not expected["deleted"]:
-            raise SystemExit(f"baseline is incomplete: {expected}")
+        fs, jpath = fs_for(spark, TEST_ROOT)
+        if not fs.exists(jpath(TEST_ROOT)) and not fs.mkdirs(jpath(TEST_ROOT)):
+            raise SystemExit(f"cannot create test root {TEST_ROOT}")
+        sentinel = f"{TEST_ROOT}/sentinel"
+        write_text(fs, jpath, sentinel, "keep")
+
+        lake, token = create_run_dir(spark)
+        os.environ["HDFS_RECOVERY_LAKE"] = lake
+        os.environ["HDFS_RECOVERY_TOKEN"] = token
+        ingest(spark, lake, token)
+        before, after_day2, expected = reference_snapshots(spark, lake, token)
         print("baseline", json.dumps(expected), flush=True)
 
         results = {}
-        for point in ("after_pending", "mid_swap", "after_committed", "during_cleanup"):
-            prepare_before_kill(spark)
-            code = run_worker(KILL_DAY, point)
-            if code != -9 and code != 137:
-                raise SystemExit(f"{point}: expected SIGKILL, got exit {code}")
-            actual = finish_after_recovery(spark)
-            assert_same(point, actual, expected)
-            results[point] = "matched baseline"
+        for point in UNCOMMITTED + COMMITTED:
+            prepare_before_kill(spark, lake, token)
+            expect_kill(point, run_worker(lake, token, KILL_DAY, point))
+            if run_recover(lake, token) != 0:
+                raise SystemExit(f"{point}: recovery failed")
+            restored = before if point in UNCOMMITTED else after_day2
+            assert_recovered(spark, lake, f"{point}_recovered", restored)
+            assert_same(f"{point}_rerun", finish_after_recovery(spark, lake), expected)
+            results[point] = "recovered snapshot checked before rerun; rerun matched baseline"
 
-        prepare_before_kill(spark)
-        code = run_worker(KILL_DAY, "mid_swap")
-        if code not in (-9, 137):
-            raise SystemExit(f"recovery setup: expected SIGKILL, got exit {code}")
-        if run_recover() != 0:
+        prepare_before_kill(spark, lake, token)
+        expect_kill("recovery_twice setup", run_worker(lake, token, KILL_DAY, "after_old_moved"))
+        if run_recover(lake, token) != 0:
             raise SystemExit("first recovery failed")
-        after_first = snapshot(spark)
-        if run_recover() != 0:
+        assert_recovered(spark, lake, "recovery_twice_first", before)
+        if run_recover(lake, token) != 0:
             raise SystemExit("second recovery failed")
-        assert_same("recovery_twice", snapshot(spark), after_first)
-        actual = finish_after_recovery(spark)
-        assert_same("recovery_twice_then_merge", actual, expected)
-        results["recovery_twice"] = "second recovery left the restored snapshot unchanged"
+        assert_recovered(spark, lake, "recovery_twice_second", before)
+        assert_same("recovery_twice_rerun", finish_after_recovery(spark, lake), expected)
+        results["recovery_twice"] = "both recoveries restored the pre-publish snapshot"
 
-        prepare_before_kill(spark)
-        code = run_worker(KILL_DAY, "mid_swap")
-        if code not in (-9, 137):
-            raise SystemExit(f"recovery kill setup: expected SIGKILL, got exit {code}")
-        code = run_recover("during_recovery")
-        if code not in (-9, 137):
-            raise SystemExit(f"during_recovery: expected SIGKILL, got exit {code}")
-        if run_recover() != 0:
+        prepare_before_kill(spark, lake, token)
+        expect_kill("recovery kill setup", run_worker(lake, token, KILL_DAY, "after_old_moved"))
+        expect_kill("during_recovery", run_recover(lake, token, "during_recovery"))
+        if run_recover(lake, token) != 0:
             raise SystemExit("recovery after interrupted recovery failed")
-        actual = finish_after_recovery(spark)
-        assert_same("recovery_interrupted", actual, expected)
-        results["recovery_interrupted"] = "matched baseline"
+        assert_recovered(spark, lake, "recovery_interrupted", before)
+        assert_same("recovery_interrupted_rerun", finish_after_recovery(spark, lake), expected)
+        results["recovery_interrupted"] = "second recovery restored the pre-publish snapshot before rerun"
 
-        report = {
-            "lake": LAKE,
-            "baseline": expected,
-            "results": results,
-        }
+        if read_text(fs, jpath, sentinel) != "keep":
+            raise SystemExit("sentinel on the test root was modified")
+        if not fs.exists(jpath(TEST_ROOT)):
+            raise SystemExit("test root was deleted")
+        print("PASS sentinel", flush=True)
+
+        report = {"lake": lake, "baseline": expected, "results": results}
         out = ROOT / "data/ops/hdfs_publish_recovery.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report, indent=2), flush=True)
     finally:
+        if lake and token:
+            cleanup_run(spark, lake, token)
         spark.stop()
 
 
