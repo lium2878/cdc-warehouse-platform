@@ -14,7 +14,7 @@
     },
     {
       "name": "pay_amount",
-      "type": "double"
+      "type": "decimal(18,2)"
     },
     {
       "name": "order_status",

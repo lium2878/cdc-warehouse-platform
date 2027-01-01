@@ -4,6 +4,9 @@
 
 - Status: accepted
 - Date: 2026-12-31
+- Phases: 第一期 / 第二期 / 第三期
+- Backend: both
+- Related modules / 关联模块: `warehouse/jobs/pyspark_ods_merge.py`, `warehouse/spark_runtime/cdc.py`, `warehouse/storage/partition_publish.py`, `warehouse/storage/spark_backends.py`, `scripts/spark_sql_ods_merge_daily.py`, `deploy/run_job.sh`
 
 ## Context
 

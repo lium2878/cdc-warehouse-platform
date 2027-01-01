@@ -5,6 +5,8 @@ This document describes how to deploy the project in two modes:
 - Local debug: one machine, Docker Compose, full local stack.
 - Server production: Linux server with `systemd`, connecting to real MySQL, Kafka, HDFS, Hive, and DolphinScheduler.
 
+If deployment fails, use the [Chinese troubleshooting runbook](troubleshooting_zh.md).
+
 ## 1. Architecture
 
 ```text

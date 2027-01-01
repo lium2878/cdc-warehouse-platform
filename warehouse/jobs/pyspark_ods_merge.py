@@ -15,6 +15,7 @@ from warehouse.spark_runtime.session import create_spark
 from warehouse.metadata_loader import data_columns, load_table_metadata
 
 DEFAULT_HDFS_ROOT = "hdfs://localhost:8020/warehouse"
+ORDER_REFRESH_MARKER = "_needs_order_layers"
 
 
 def _write_audit(audit_root: str | None, payload: dict) -> None:
@@ -125,7 +126,13 @@ def _merge(spark, resources, metadata_path, lake_root, process_dt, audit_root, b
         old_count = 0
         if fs.exists(target):
             # Only a genuinely absent partition is new. Any read error aborts publication.
-            old = reader.parquet(str(target)).select(
+            existing = reader.parquet(str(target))
+            stored = dict(existing.dtypes)
+            for name, kind in column_types.items():
+                if kind.startswith("decimal(") and stored.get(name) != kind:
+                    raise ValueError(f"{target}: rebuild {name} from source before merge; "
+                                     f"expected {kind}, found {stored.get(name)}")
+            old = existing.select(
                 *[col(name).cast(column_types[name]).alias(name) for name in columns],
                 lit(dt).alias("dt"))
             if old.where(invalid_keys).take(1):
@@ -145,6 +152,10 @@ def _merge(spark, resources, metadata_path, lake_root, process_dt, audit_root, b
             live = latest.where("binlog_type != 3").select(*columns, "dt")
             markers = latest.where("binlog_type = 3").select(*keys, version_column, "dt")
             live.coalesce(1).write.parquet(str(stage))
+            # Publish the refresh request in the same directory swap as the data.
+            if (database, table) == ("trade", "order_info"):
+                if not fs.createNewFile(path(str(stage) + "/" + ORDER_REFRESH_MARKER)):
+                    raise IOError(f"cannot mark order partition for refresh: {stage}")
             if markers.take(1):
                 markers.coalesce(1).write.parquet(str(stage) + "/_deleted")
             # Keep the local file name used by the existing lake readers.

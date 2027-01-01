@@ -1,5 +1,6 @@
 """DataFrame rules shared by file and catalog backends. No filesystem or session ownership."""
 from warehouse.binlog_position import PATTERN, parse_position
+from warehouse.decimal_types import decimal_spec
 from warehouse.spark_runtime.maxwell_schema import maxwell_schema
 
 
@@ -9,7 +10,10 @@ def _spark_type(type_name: str) -> str:
         return "bigint"
     if normalized in {"int", "integer"}:
         return "int"
-    if normalized in {"double", "float", "decimal"}:
+    spec = decimal_spec(normalized)
+    if spec:
+        return f"decimal({spec[0]},{spec[1]})"
+    if normalized in {"double", "float"}:
         return normalized
     return "string"
 
@@ -52,13 +56,23 @@ def prepare_changes(raw, metadata, resources, position=None):
     events = raw.select(from_json(col("raw_json"), maxwell_schema(), {"mode": "FAILFAST"}).alias("event")).select("event.*")
     if position is not None:
         events = after_snapshot(events, position)
+    # Spark casts can round excess fractional digits or return NULL on overflow.
+    bad_decimal = lit(False)
+    for name, kind in column_types.items():
+        spec = decimal_spec(kind)
+        if spec:
+            value = col("data").getItem(name)
+            pattern = rf"^[+-]?[0-9]+(?:\.[0-9]{{0,{spec[1]}}}0*)?$"
+            bad_decimal = bad_decimal | (value.isNotNull() & (
+                ~value.rlike(pattern) | value.cast(kind).isNull()))
     binlog_rows = events.select(
         when(col("type").isin("insert", "bootstrap-insert"), lit(1))
         .when(col("type") == "update", lit(2))
         .when(col("type") == "delete", lit(3))
         .alias("binlog_type"),
         *[col("data").getItem(column).cast(column_types[column]).alias(column) for column in columns],
-        col("data").getItem(partition_column).substr(1, 10).alias("dt")
+        col("data").getItem(partition_column).substr(1, 10).alias("dt"),
+        bad_decimal.alias("_invalid_decimal")
     )
 
     invalid = col("binlog_type").isNull() | col("dt").isNull() | to_date("dt").isNull()
@@ -68,7 +82,9 @@ def prepare_changes(raw, metadata, resources, position=None):
     resources.callback(binlog_rows.unpersist)
     if binlog_rows.where(invalid).take(1):
         raise ValueError("invalid CDC event type, partition, primary key or version")
-    return binlog_rows
+    if any(decimal_spec(t) for t in column_types.values()) and binlog_rows.where("_invalid_decimal").take(1):
+        raise ValueError("invalid decimal value, scale or precision in CDC event")
+    return binlog_rows.drop("_invalid_decimal")
 
 
 def latest_by_key(candidates, metadata):

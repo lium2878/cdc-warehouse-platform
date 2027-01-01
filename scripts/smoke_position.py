@@ -67,9 +67,9 @@ def snapshot(port, password):
 
         with patch.object(mysql, "build_select_sql", concurrent_write):
             rows, position = mysql.consistent_snapshot(metadata, *args)
-        assert [(r["id"], r["ver"], r["pay_amount"]) for r in rows] == [(1001, 1, 128.5)], rows
+        assert [(r["id"], r["ver"], r["pay_amount"]) for r in rows] == [(1001, 1, "128.50")], rows
         cursor.execute("SELECT id,ver,pay_amount FROM trade.order_info ORDER BY id")
-        expected = [(i, v, float(p)) for i, v, p in cursor.fetchall()]
+        expected = [(i, v, str(p)) for i, v, p in cursor.fetchall()]
     with TemporaryDirectory() as tmp:
         events = mysql.write_events(mysql.build_bootstrap_events(rows, metadata), Path(tmp)/"full.jsonl")
         lake = "hdfs://localhost:8020/warehouse"
@@ -103,7 +103,7 @@ def verify(expected):
         for _ in range(2):
             base = run_pyspark_merge(str(META), lake, day, spark=spark, audit_root=None)
             actual = spark.read.parquet(base + "/dt=*").select("id", "ver", "pay_amount").orderBy("id")
-            rows = [list(row) for row in actual.collect()]
+            rows = [[i, v, str(p)] for i, v, p in actual.collect()]
             if rows != expected:
                 raise AssertionError((rows, expected))
             print("ODS matches MySQL:", rows, flush=True)

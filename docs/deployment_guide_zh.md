@@ -5,6 +5,8 @@
 - 本地调试：单台电脑，用 Docker Compose 启动完整本地环境。
 - 服务器生产部署：Linux 服务器，用 `systemd` 管理服务，连接真实 MySQL、Kafka、HDFS、Hive、DolphinScheduler。
 
+部署失败时按 [常见部署错误及排查手册](troubleshooting_zh.md) 核对现象、原因、确认命令和处理步骤。
+
 ## 1. 架构
 
 ```text
@@ -404,6 +406,8 @@ docker exec cdc-warehouse-kafka kafka-console-consumer \
 ```bash
 ./scripts/run_e2e_hdfs_pipeline.sh
 ```
+
+更多条目见 [常见部署错误及排查手册](troubleshooting_zh.md)。
 
 ## 4. 服务器生产部署
 
@@ -897,6 +901,8 @@ kafka-console-consumer \
 ```
 
 需要确认 Maxwell 正在运行，并指向正确 MySQL binlog 源。
+
+完整条目、delay gate 原文、`_pending`/`_committed` 恢复和 Hive `MSCK` 见 [常见部署错误及排查手册](troubleshooting_zh.md)。
 
 ## 5. 成功标准
 

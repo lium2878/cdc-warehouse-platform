@@ -79,14 +79,15 @@ def replace_ods_snapshot(metadata_path: Path, lake_root: str | Path, event_file:
     database = metadata["source_database"]
     table = metadata["source_table"]
     partition_column = metadata["partition_column"]
-    columns = [column["name"] for column in metadata["columns"]] + ["dt"]
+    types = {column["name"]: column["type"] for column in metadata["columns"]}
+    columns = list(types) + ["dt"]
     grouped: dict[str, list[dict]] = defaultdict(list)
 
     with event_file.open("r", encoding="utf-8") as fp:
         for line in fp:
             if not line.strip():
                 continue
-            event = json.loads(line)
+            event = json.loads(line, parse_float=str)
             if (event["database"], event["table"], event["type"]) != (database, table, "bootstrap-insert"):
                 raise ValueError("unexpected snapshot event")
             row = {column["name"]: event["data"][column["name"]] for column in metadata["columns"]}
@@ -120,9 +121,9 @@ def replace_ods_snapshot(metadata_path: Path, lake_root: str | Path, event_file:
         for dt, rows in grouped.items():
             output = stage / f"dt={dt}" / "part-00000.parquet"
             if remote:
-                lake.write_bytes(output, parquet_bytes(rows, columns))
+                lake.write_bytes(output, parquet_bytes(rows, columns, types))
             else:
-                write_table_parquet(output, rows, columns)
+                write_table_parquet(output, rows, columns, types)
         if position is not None:
             if remote:
                 lake.write_text(stage / MARKER, position)

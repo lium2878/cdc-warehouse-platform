@@ -50,7 +50,7 @@ docker compose -f docker/docker-compose.doris.yml stop
 
 ## 元数据适配器与 Spring Boot
 
-与上面的固定订单实验区分：通用适配器从 metadata/tables 读取字段类型和主键。实验 SQL 使用 DECIMAL(18,2)，通用适配器按当前订单元数据使用 DOUBLE，不能作为定点财务账本。仅支持整数主键和 INT 版本。敏感字典列直接排除，不做哈希。状态表仍保留删除记录，请只授权业务用户查询视图。
+与上面的固定订单实验区分：通用适配器从 metadata/tables 读取字段类型和主键。实验 SQL 和新建订单表均使用 DECIMAL(18,2)，已有 DOUBLE 状态表需在隔离库重建并对账。仅支持整数主键和 INT 版本。敏感字典列直接排除，不做哈希。状态表仍保留删除记录，请只授权业务用户查询视图。
 
 先启动本机实验，取 smoke_doris.py 打印的 topic 名，再从仓库根目录执行：
 

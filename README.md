@@ -2,9 +2,9 @@
 
 A metadata-driven warehouse framework for teams building on existing Spark infrastructure. It turns MySQL change events into current-state tables, checks data quality, and builds business metrics from JSON models.
 
-[Quick start](#quick-start) · [Architecture](#architecture) · [Glossary / 术语表](docs/glossary.md) · [Deployment guide](docs/deployment_guide.md) · [中文部署指南](docs/deployment_guide_zh.md) · [Roadmap / 开发路线图](ROADMAP.md)
+[Quick start](#quick-start) · [Architecture](#architecture) · [Glossary / 术语表](docs/glossary.md) · [Deployment guide](docs/deployment_guide.md) · [中文部署指南](docs/deployment_guide_zh.md) · [排查手册](docs/troubleshooting_zh.md) · [Roadmap / 开发路线图](ROADMAP.md)
 
-**中文简介：** 项目提供 MySQL 全量与增量接入、ODS 快照合并、维度关联、指标建模、质量检查和任务管理。可在本机独立运行订单样例，也可复用企业已有的 Spark 环境。[订单与血缘示例](examples/uk_orders/README.md) · [项目进度](docs/project_progress_zh.md)
+**中文简介：** 项目提供 MySQL 全量与增量接入、ODS 快照合并、维度关联、指标建模、质量检查和任务管理。可在本机独立运行订单样例，也可复用企业已有的 Spark 环境。[订单与血缘示例](examples/uk_orders/README.md) · [项目进度](docs/project_progress_zh.md) · [排查手册](docs/troubleshooting_zh.md)
 
 ## Quick Start
 
@@ -259,6 +259,6 @@ python3 scripts/validate_deployment_config.py
 
 Spark and Delta acceptance suites are opt-in locally. CI runs Spark order acceptance on Python 3.11. The default unit tests do not start Docker or validate a production cluster. HDFS SIGKILL recovery is a separate opt-in script: [Binlog merge](docs/binlog_merge.md#hdfs-sigkill-acceptance).
 
-- [Docker runbook](docs/docker_runbook.md) · [Deployment profiles](docs/deployment_profiles.md) · [Spring Boot and MySQL](docs/springboot_mysql.md)
+- [Docker runbook](docs/docker_runbook.md) · [Deployment profiles](docs/deployment_profiles.md) · [Spring Boot and MySQL](docs/springboot_mysql.md) · [排查手册](docs/troubleshooting_zh.md)
 - [Architecture](docs/architecture.md) · [Binlog merge](docs/binlog_merge.md) · [Warehouse layers](docs/warehouse_layers.md) · [Glossary / 术语表](docs/glossary.md) · [ADRs](docs/adr/)
 - [Metric definitions](docs/metrics.md) · [FineBI mapping](docs/finebi_mapping.md) · [代码导读](docs/code_walkthrough_zh.md)

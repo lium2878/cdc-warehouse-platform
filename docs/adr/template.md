@@ -4,6 +4,9 @@
 
 - Status: proposed | accepted | superseded
 - Date: YYYY-MM-DD
+- Phases: 第一期 | 第二期 | 第三期
+- Backend: Hadoop | Databricks | both
+- Related modules / 关联模块: path, path
 
 ## Context
 

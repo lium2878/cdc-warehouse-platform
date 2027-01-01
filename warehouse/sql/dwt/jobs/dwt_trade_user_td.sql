@@ -2,7 +2,7 @@ insert overwrite table dwt.dwt_trade_user_td partition(dt='${biz_dt}')
 select
   coalesce(today.user_id, yesterday.user_id) as user_id,
   coalesce(yesterday.total_order_cnt, 0) + coalesce(today.order_cnt, 0) as total_order_cnt,
-  coalesce(yesterday.total_pay_amount, 0) + coalesce(today.pay_amount, 0) as total_pay_amount,
+  cast(coalesce(yesterday.total_pay_amount, 0) + coalesce(today.pay_amount, 0) as decimal(29,2)) as total_pay_amount,
   coalesce(yesterday.first_order_date, '${biz_dt}') as first_order_date,
   case when today.order_cnt > 0 then '${biz_dt}' else yesterday.last_order_date end as last_order_date
 from (
